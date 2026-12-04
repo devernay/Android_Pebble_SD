@@ -45,7 +45,7 @@ public class SdServerCancelAudibleTest {
     @Test
     public void startCancelAudible_mutesForRequestedPeriod() {
         long before = System.currentTimeMillis();
-        mSdServer.startCancelAudible(1800);
+        mSdServer.startCancelAudible(1800, "watch");
         long after = System.currentTimeMillis();
 
         assertTrue(mSdServer.isAudibleCancelled());
@@ -56,9 +56,9 @@ public class SdServerCancelAudibleTest {
 
     @Test
     public void startCancelAudible_restartsRunningMute() {
-        mSdServer.startCancelAudible(1800);
+        mSdServer.startCancelAudible(1800, "watch");
         long before = System.currentTimeMillis();
-        mSdServer.startCancelAudible(600);
+        mSdServer.startCancelAudible(600, "watch");
         long after = System.currentTimeMillis();
 
         assertTrue(mSdServer.isAudibleCancelled());
@@ -68,8 +68,8 @@ public class SdServerCancelAudibleTest {
 
     @Test
     public void stopCancelAudible_endsMute() {
-        mSdServer.startCancelAudible(600);
-        mSdServer.stopCancelAudible();
+        mSdServer.startCancelAudible(600, "watch");
+        mSdServer.stopCancelAudible("watch");
 
         assertFalse(mSdServer.isAudibleCancelled());
         assertEquals(0L, mSdServer.getCancelAudibleEndMs());
@@ -77,7 +77,7 @@ public class SdServerCancelAudibleTest {
 
     @Test
     public void stopCancelAudible_whenNotMuted_isHarmless() {
-        mSdServer.stopCancelAudible();
+        mSdServer.stopCancelAudible("watch");
         assertFalse(mSdServer.isAudibleCancelled());
         assertEquals(0L, mSdServer.getCancelAudibleEndMs());
     }
@@ -101,23 +101,27 @@ public class SdServerCancelAudibleTest {
 
     @Test
     public void cancelAudible_phoneButtonCancelsWatchMute() {
-        mSdServer.startCancelAudible(1800);
+        mSdServer.startCancelAudible(1800, "watch");
         mSdServer.cancelAudible();
         assertFalse(mSdServer.isAudibleCancelled());
     }
 
     @Test
     public void muteExpires_afterPeriod() throws Exception {
-        mSdServer.startCancelAudible(600);
+        mSdServer.startCancelAudible(600, "watch");
         finishCancelAudibleTimer();
 
         assertFalse(mSdServer.isAudibleCancelled());
         assertEquals(0L, mSdServer.getCancelAudibleEndMs());
+        // The stored end time is reset too, not just hidden by the flag.
+        Field f = SdServer.class.getDeclaredField("mCancelAudibleEndMs");
+        f.setAccessible(true);
+        assertEquals(0L, f.getLong(mSdServer));
     }
 
     @Test
     public void cancelAudible_afterMuteExpired_startsNewMute() throws Exception {
-        mSdServer.startCancelAudible(600);
+        mSdServer.startCancelAudible(600, "watch");
         finishCancelAudibleTimer();
 
         // A single press of the phone's mute button after the previous mute ran out

@@ -949,4 +949,5 @@ o envía un correo a graham@openseizuredetector.org.uk\n\nApp Android y app de r
     <string name="starting_server">Iniciando servidor</string>
     <string name="no_network_connectivity_please_connect_to_download_ml_models">No hay conexión de red. Conéctese a Internet para descargar modelos ML.</string>
     <string name="no_more_unvalidated_events_to_modify">No hay más eventos sin validar que se puedan modificar.</string>
+    <string name="muted_until">Silenciado hasta %1$s</string>
 </resources>

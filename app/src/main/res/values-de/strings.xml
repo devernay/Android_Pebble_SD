@@ -1020,4 +1020,5 @@
     <string name="starting_server">Server wird gestartet</string>
     <string name="no_network_connectivity_please_connect_to_download_ml_models">Keine Netzwerkverbindung. Bitte eine Verbindung herstellen, um KI-Modelle herunterzuladen.</string>
     <string name="no_more_unvalidated_events_to_modify">Keine weiteren nicht validierten Ereignisse zum Ändern vorhanden.</string>
+    <string name="muted_until">Stumm bis %1$s</string>
 </resources>

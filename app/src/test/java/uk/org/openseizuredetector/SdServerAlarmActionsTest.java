@@ -1,0 +1,242 @@
+package uk.org.openseizuredetector;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
+
+import android.app.Application;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
+
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
+import java.lang.reflect.Field;
+import java.util.List;
+
+import uk.org.openseizuredetector.data.AlarmState;
+import uk.org.openseizuredetector.data.SdData;
+import uk.org.openseizuredetector.utils.OsdUtil;
+
+/**
+ * SdServer behaviour for the actions a Wear OS watch can now trigger (accept / mute), driven
+ * through onSdDataReceived() as the data sources do:
+ * - an accept (watch Dismiss) never cancels or restarts a pending SMS countdown;
+ * - a mute turns ALARM into MUTE, stops the SMS countdown, and the persistent notification
+ *   says "Muted until HH:MM" instead of "OK".
+ * The service is constructed but not created (onCreate() starts the whole server); the few
+ * fields onSdDataReceived() needs are set by reflection.  There is no seizure detector, so
+ * the alarm state passed in is used as is.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 33)
+public class SdServerAlarmActionsTest {
+
+    private static final String DIALLER_ALARM = "uk.org.openseizuredetector.dialler.ALARM";
+
+    private Application mApp;
+    private SdServer mSdServer;
+
+    @Before
+    public void setUp() throws Exception {
+        mApp = RuntimeEnvironment.getApplication();
+        mSdServer = Robolectric.buildService(SdServer.class).get();
+        Handler handler = new Handler(Looper.getMainLooper());
+        set("mHandler", handler);
+        set("mUtil", new OsdUtil(mApp, handler));
+        set("mNM", mApp.getSystemService(Context.NOTIFICATION_SERVICE));
+        set("mSMSAlarm", true);
+        set("mPhoneAlarm", true);
+        set("mSMSNumbers", new String[]{"0123456789"});
+        mSdServer.mSdData = new SdData();
+        mSdServer.mSmsTimerSecs = 30;
+        mSdServer.mSdDataSourceName = "AndroidWear";
+    }
+
+    private void set(String name, Object value) throws Exception {
+        Field f = SdServer.class.getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(mSdServer, value);
+    }
+
+    /** One analysis result with the given state, then run what it posted to the main thread. */
+    private void receive(int alarmState) {
+        SdData sdData = new SdData();
+        sdData.alarmState = alarmState;
+        mSdServer.onSdDataReceived(sdData);
+        shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    private long diallerBroadcasts() {
+        List<Intent> intents = shadowOf(mApp).getBroadcastIntents();
+        return intents.stream().filter(i -> DIALLER_ALARM.equals(i.getAction())).count();
+    }
+
+    private String notificationTitle() {
+        NotificationManager nm = (NotificationManager) mApp.getSystemService(Context.NOTIFICATION_SERVICE);
+        List<Notification> all = shadowOf(nm).getAllNotifications();
+        assertFalse("no notification posted", all.isEmpty());
+        return String.valueOf(all.get(all.size() - 1).extras.getCharSequence(Notification.EXTRA_TITLE));
+    }
+
+    // ------------------------------------------------------------- accept vs SMS countdown
+
+    @Test
+    public void accept_beforeFirstTick_doesNotRestartSmsCountdown() {
+        receive(AlarmState.ALARM);
+        SdServer.SmsTimer timer = mSdServer.mSmsTimer;
+        assertNotNull("ALARM should start the SMS countdown", timer);
+        assertEquals("no tick yet", -1L, timer.mTimeLeft);
+        long dialled = diallerBroadcasts();
+
+        mSdServer.acceptAlarm();   // e.g. watch Dismiss
+        receive(AlarmState.ALARM); // the seizure is still detected
+
+        assertSame("SMS countdown was restarted", timer, mSdServer.mSmsTimer);
+        assertTrue(shadowOf(timer).hasStarted());
+        assertEquals("phone call alarm re-sent", dialled, diallerBroadcasts());
+    }
+
+    @Test
+    public void accept_duringSmsCountdown_doesNotRestartIt() {
+        receive(AlarmState.ALARM);
+        SdServer.SmsTimer timer = mSdServer.mSmsTimer;
+        assertNotNull(timer);
+        shadowOf(timer).invokeTick(20_000);
+        long dialled = diallerBroadcasts();
+
+        for (int i = 0; i < 3; i++) {  // repeated Dismiss taps while the alarm stands
+            mSdServer.acceptAlarm();
+            receive(AlarmState.ALARM);
+        }
+
+        assertSame("SMS countdown was restarted", timer, mSdServer.mSmsTimer);
+        assertEquals(20_000L, timer.mTimeLeft);
+        assertEquals("phone call alarm re-sent", dialled, diallerBroadcasts());
+    }
+
+    @Test
+    public void accept_whileSmsTimerStartIsQueued_doesNotRestartIt() {
+        SdData sdData = new SdData();
+        sdData.alarmState = AlarmState.ALARM;
+        mSdServer.onSdDataReceived(sdData);  // posts the timer creation, not run yet
+        assertNull(mSdServer.mSmsTimer);
+        assertTrue(mSdServer.isSmsCountdownPending());
+
+        mSdServer.acceptAlarm();
+        shadowOf(Looper.getMainLooper()).idle();
+        SdServer.SmsTimer timer = mSdServer.mSmsTimer;
+        assertNotNull(timer);
+        receive(AlarmState.ALARM);
+
+        assertSame("SMS countdown was restarted", timer, mSdServer.mSmsTimer);
+    }
+
+    @Test
+    public void accept_afterSmsSent_nextAlarmStartsNewEpisode() {
+        receive(AlarmState.ALARM);
+        SdServer.SmsTimer timer = mSdServer.mSmsTimer;
+        assertNotNull(timer);
+        shadowOf(timer).invokeFinish();  // SMS sent
+        assertEquals(0L, timer.mTimeLeft);
+        assertFalse(mSdServer.isSmsCountdownPending());
+        long dialled = diallerBroadcasts();
+
+        mSdServer.acceptAlarm();
+        receive(AlarmState.ALARM);
+
+        // Unchanged behaviour: once the SMS has gone, accept ends the episode and a new
+        // alarm sends a fresh one.
+        assertNotNull(mSdServer.mSmsTimer);
+        assertNotSame(timer, mSdServer.mSmsTimer);
+        assertTrue(diallerBroadcasts() > dialled);
+    }
+
+    @Test
+    public void accept_duringSmsCountdown_episodeStaysOpenWhileAlarmStands() {
+        receive(AlarmState.ALARM);
+        SdServer.SmsTimer timer = mSdServer.mSmsTimer;
+        mSdServer.acceptAlarm();
+        shadowOf(timer).invokeFinish();  // SMS sent, alarm still standing
+        long dialled = diallerBroadcasts();
+
+        receive(AlarmState.ALARM);
+
+        // No second SMS countdown or phone call for the same, continuous alarm.
+        assertSame(timer, mSdServer.mSmsTimer);
+        assertEquals(dialled, diallerBroadcasts());
+    }
+
+    @Test
+    public void accept_duringSmsCountdown_laterAlarmAfterOk_sendsFreshSms() {
+        receive(AlarmState.ALARM);
+        SdServer.SmsTimer timer = mSdServer.mSmsTimer;
+        mSdServer.acceptAlarm();             // watch Dismiss during the countdown
+        receive(AlarmState.OK);              // countdown still pending: episode stays open
+        receive(AlarmState.ALARM);
+        assertSame("SMS countdown was restarted", timer, mSdServer.mSmsTimer);
+        shadowOf(timer).invokeFinish();      // SMS sent
+        receive(AlarmState.OK);              // alarm clears: the deferred accept ends the episode
+
+        receive(AlarmState.ALARM);           // a later seizure
+
+        assertNotNull(mSdServer.mSmsTimer);
+        assertNotSame("later alarm did not start a fresh SMS countdown", timer, mSdServer.mSmsTimer);
+    }
+
+    @Test
+    public void stopSmsTimer_beforeQueuedStartRuns_cancelsIt() {
+        SdData sdData = new SdData();
+        sdData.alarmState = AlarmState.ALARM;
+        mSdServer.onSdDataReceived(sdData);
+        mSdServer.stopSmsTimer();
+        shadowOf(Looper.getMainLooper()).idle();
+
+        assertNull(mSdServer.mSmsTimer);
+        assertFalse(mSdServer.isSmsCountdownPending());
+    }
+
+    // ------------------------------------------------------------- mute
+
+    @Test
+    public void mute_turnsAlarmIntoMute_stopsSmsCountdown_andNotificationSaysMuted() {
+        receive(AlarmState.ALARM);
+        assertNotNull(mSdServer.mSmsTimer);
+        long dialled = diallerBroadcasts();
+
+        mSdServer.startCancelAudible(600, "watch");
+        receive(AlarmState.ALARM);
+
+        assertEquals(AlarmState.MUTE, mSdServer.mSdData.alarmState);
+        assertNull("SMS countdown not stopped", mSdServer.mSmsTimer);
+        assertEquals(dialled, diallerBroadcasts());
+        String title = notificationTitle();
+        assertTrue("title=" + title, title.startsWith("Muted until "));
+        assertFalse("title=" + title, title.equals("OK"));
+    }
+
+    @Test
+    public void notification_saysOkAgain_afterMuteEnds() {
+        mSdServer.startCancelAudible(600, "watch");
+        receive(AlarmState.OK);
+        assertTrue(notificationTitle().startsWith("Muted until "));
+
+        mSdServer.stopCancelAudible("watch");
+        receive(AlarmState.OK);
+        assertEquals("OK", notificationTitle());
+    }
+}

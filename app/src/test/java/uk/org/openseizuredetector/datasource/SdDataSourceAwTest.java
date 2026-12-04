@@ -40,6 +40,12 @@ public class SdDataSourceAwTest {
     static class RecordingReceiver implements SdDataReceiver {
         final List<String> calls = new ArrayList<>();
         long cancelAudibleEndMs = 0;
+        boolean destroying = false;
+
+        @Override
+        public boolean isDestroying() {
+            return destroying;
+        }
 
         @Override
         public void onSdDataReceived(SdData sdData) {
@@ -50,12 +56,14 @@ public class SdDataSourceAwTest {
         }
 
         @Override
-        public void startCancelAudible(long periodSec) {
+        public void startCancelAudible(long periodSec, String source) {
+            assertEquals(SdDataReceiver.MUTE_SOURCE_WATCH, source);
             calls.add("startCancelAudible:" + periodSec);
         }
 
         @Override
-        public void stopCancelAudible() {
+        public void stopCancelAudible(String source) {
+            assertEquals(SdDataReceiver.MUTE_SOURCE_WATCH, source);
             calls.add("stopCancelAudible");
         }
 
@@ -95,11 +103,94 @@ public class SdDataSourceAwTest {
 
     // ---------------------------------------------------------------- /osd/user_action
 
+    private void setCancelAudiblePeriod(String minutes) {
+        PreferenceManager.getDefaultSharedPreferences(mContext).edit()
+                .putString("CancelAudiblePeriod", minutes).commit();
+    }
+
     @Test
     public void mute_startsCancelAudibleForRequestedPeriod() {
+        setCancelAudiblePeriod("30");
         mDataSource.handleUserAction(bytes("{\"action\":\"mute\",\"seconds\":600}"));
         mDataSource.handleUserAction(bytes("{\"action\":\"mute\",\"seconds\":1800}"));
         assertEquals(List.of("startCancelAudible:600", "startCancelAudible:1800"), mReceiver.calls);
+    }
+
+    // D4: length = min(requested, CancelAudiblePeriod * 60, 3600 s)
+
+    @Test
+    public void mute_belowPhonePeriod_usesRequestedPeriod() {
+        setCancelAudiblePeriod("10");
+        mDataSource.handleUserAction(bytes("{\"action\":\"mute\",\"seconds\":599}"));
+        assertEquals(List.of("startCancelAudible:599"), mReceiver.calls);
+    }
+
+    @Test
+    public void mute_abovePhonePeriod_isClampedToPhonePeriod() {
+        setCancelAudiblePeriod("10");
+        mDataSource.handleUserAction(bytes("{\"action\":\"mute\",\"seconds\":601}"));
+        mDataSource.handleUserAction(bytes("{\"action\":\"mute\",\"seconds\":1800}"));
+        assertEquals(List.of("startCancelAudible:600", "startCancelAudible:600"), mReceiver.calls);
+    }
+
+    @Test
+    public void mute_releasedWatchHour_withDefaultPeriod_isClampedToTenMinutes() {
+        // The released watch V0.0.1 sends 3600 s from its "Pause 1h" action.
+        mDataSource.handleUserAction(bytes("{\"action\":\"mute\",\"seconds\":3600}"));
+        assertEquals(List.of("startCancelAudible:600"), mReceiver.calls);
+    }
+
+    @Test
+    public void mute_aboveHour_withPhonePeriodOverAnHour_isClampedToOneHour() {
+        setCancelAudiblePeriod("120");
+        mDataSource.handleUserAction(bytes("{\"action\":\"mute\",\"seconds\":3601}"));
+        mDataSource.handleUserAction(bytes("{\"action\":\"mute\",\"seconds\":7200}"));
+        mDataSource.handleUserAction(bytes("{\"action\":\"mute\",\"seconds\":1e30}"));
+        assertEquals(List.of("startCancelAudible:3600", "startCancelAudible:3600",
+                "startCancelAudible:3600"), mReceiver.calls);
+        assertEquals(3600L, SdDataSourceAw.MAX_MUTE_PERIOD_SEC);
+    }
+
+    @Test
+    public void mute_unparsableOrInvalidPhonePeriod_usesDefaultTenMinutes() {
+        for (String period : new String[]{"abc", "", "10.5", " 10", "0", "-5", "99999999999"}) {
+            setCancelAudiblePeriod(period);
+            mDataSource.handleUserAction(bytes("{\"action\":\"mute\",\"seconds\":1800}"));
+        }
+        PreferenceManager.getDefaultSharedPreferences(mContext).edit()
+                .putInt("CancelAudiblePeriod", 30).commit();  // wrong type
+        mDataSource.handleUserAction(bytes("{\"action\":\"mute\",\"seconds\":1800}"));
+        assertEquals(8, mReceiver.calls.size());
+        for (String call : mReceiver.calls) {
+            assertEquals("startCancelAudible:600", call);
+        }
+    }
+
+    @Test
+    public void watchMutePeriodSec_boundaries() {
+        assertEquals(600L, SdDataSourceAw.watchMutePeriodSec(600, "10"));
+        assertEquals(600L, SdDataSourceAw.watchMutePeriodSec(601, "10"));
+        assertEquals(1L, SdDataSourceAw.watchMutePeriodSec(1, "10"));
+        assertEquals(3600L, SdDataSourceAw.watchMutePeriodSec(3600, "60"));
+        assertEquals(3600L, SdDataSourceAw.watchMutePeriodSec(3601, "61"));
+        assertEquals(3600L, SdDataSourceAw.watchMutePeriodSec(Long.MAX_VALUE, "2147483647"));
+        assertEquals(600L, SdDataSourceAw.watchMutePeriodSec(3600, null));
+    }
+
+    @Test
+    public void mute_secondsAsNumericString_isAccepted() {
+        // org.json's optLong() converts numeric strings; accepted deliberately.
+        mDataSource.handleUserAction(bytes("{\"action\":\"mute\",\"seconds\":\"600\"}"));
+        assertEquals(List.of("startCancelAudible:600"), mReceiver.calls);
+    }
+
+    @Test
+    public void userAction_whileReceiverIsDestroying_isIgnored() {
+        mReceiver.destroying = true;
+        mDataSource.handleUserAction(bytes("{\"action\":\"mute\",\"seconds\":600}"));
+        mDataSource.handleUserAction(bytes("{\"action\":\"unmute\"}"));
+        mDataSource.handleUserAction(bytes("{\"action\":\"accept\"}"));
+        assertTrue("unexpected calls: " + mReceiver.calls, mReceiver.calls.isEmpty());
     }
 
     @Test
@@ -123,8 +214,8 @@ public class SdDataSourceAwTest {
                 "{\"action\":\"mute\",\"seconds\":\"abc\"}",
                 "{\"action\":\"mute\",\"seconds\":true}",
                 "{\"action\":\"mute\",\"seconds\":null}",
-                "{\"action\":\"mute\",\"seconds\":" + (SdDataSourceAw.MAX_MUTE_PERIOD_SEC + 1) + "}",
-                "{\"action\":\"mute\",\"seconds\":1e30}",
+                "{\"action\":\"mute\",\"seconds\":\"\"}",
+                "{\"action\":\"mute\",\"seconds\":-1e30}",
         };
         for (String msg : messages) {
             mDataSource.handleUserAction(bytes(msg));
@@ -134,6 +225,7 @@ public class SdDataSourceAwTest {
 
     @Test
     public void mute_atMaximumPeriod_isAccepted() {
+        setCancelAudiblePeriod("60");
         mDataSource.handleUserAction(bytes(
                 "{\"action\":\"mute\",\"seconds\":" + SdDataSourceAw.MAX_MUTE_PERIOD_SEC + "}"));
         assertEquals(List.of("startCancelAudible:" + SdDataSourceAw.MAX_MUTE_PERIOD_SEC),
@@ -173,6 +265,7 @@ public class SdDataSourceAwTest {
 
     @Test
     public void onMessageReceived_dispatchesUserActionPath() {
+        setCancelAudiblePeriod("10");
         mDataSource.onMessageReceived(messageEvent("/osd/user_action",
                 "{\"action\":\"mute\",\"seconds\":600}"));
         mDataSource.onMessageReceived(messageEvent("/osd/user_action", "{\"action\":\"accept\"}"));
@@ -201,7 +294,7 @@ public class SdDataSourceAwTest {
         assertEquals(2, json.getInt("alarm_state"));
         assertEquals("ALARM", json.getString("alarm_phrase"));
         assertEquals(1_700_000_600_000L, json.getLong("muted_until_ms"));
-        // Preference defaults, as in SdServer.updatePrefs()
+        // AudibleAlarm defaults to true (SdServer.updatePrefs()): sound + vibration on the watch
         assertTrue(json.getBoolean("audible_alarm_enabled"));
         assertTrue(json.getBoolean("audible_warning_enabled"));
         assertFalse(json.getBoolean("vibrate_only_alerts"));
@@ -218,17 +311,25 @@ public class SdDataSourceAwTest {
         assertEquals(0L, json.getLong("muted_until_ms"));
     }
 
+    /** D3: the phone's audible settings map to watch vibrate-only, never to a silent watch. */
     @Test
-    public void alarmState_reflectsAudiblePreferences() throws Exception {
-        PreferenceManager.getDefaultSharedPreferences(mContext).edit()
-                .putBoolean("AudibleAlarm", false)
-                .putBoolean("AudibleWarning", false)
-                .commit();
+    public void alarmState_audiblePreferences_mapToVibrateOnly_neverSilent() throws Exception {
+        boolean[][] cases = {{true, true}, {true, false}, {false, true}, {false, false}};
+        for (boolean[] c : cases) {
+            boolean audibleAlarm = c[0];
+            boolean audibleWarning = c[1];
+            PreferenceManager.getDefaultSharedPreferences(mContext).edit()
+                    .putBoolean("AudibleAlarm", audibleAlarm)
+                    .putBoolean("AudibleWarning", audibleWarning)
+                    .commit();
 
-        JSONObject json = mDataSource.buildAlarmStateJson(1000L, false);
+            JSONObject json = mDataSource.buildAlarmStateJson(1000L, false);
 
-        assertFalse(json.getBoolean("audible_alarm_enabled"));
-        assertFalse(json.getBoolean("audible_warning_enabled"));
+            String msg = "AudibleAlarm=" + audibleAlarm + " AudibleWarning=" + audibleWarning;
+            assertTrue(msg, json.getBoolean("audible_alarm_enabled"));
+            assertTrue(msg, json.getBoolean("audible_warning_enabled"));
+            assertEquals(msg, !audibleAlarm, json.getBoolean("vibrate_only_alerts"));
+        }
     }
 
     @Test

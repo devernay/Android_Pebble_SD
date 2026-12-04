@@ -957,4 +957,5 @@
     <string name="starting_server">Uruchamianie serwera</string>
     <string name="no_network_connectivity_please_connect_to_download_ml_models">Brak połączenia z siecią. Połącz się z Internetem, aby pobrać modele ML.</string>
     <string name="no_more_unvalidated_events_to_modify">Nie ma już niezweryfikowanych zdarzeń do modyfikacji.</string>
+    <string name="muted_until">Wyciszono do %1$s</string>
 </resources>

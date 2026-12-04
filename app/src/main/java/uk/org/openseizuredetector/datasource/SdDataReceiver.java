@@ -25,12 +25,20 @@ public interface SdDataReceiver {
      * so existing receivers (including test fakes) are unaffected.
      */
 
-    /** Mute (cancel audible) alarms for periodSec seconds, restarting any mute already running. */
-    default void startCancelAudible(long periodSec) {
+    /** Source tag for mutes requested by the watch, used in the receiver's log. */
+    String MUTE_SOURCE_WATCH = "watch";
+
+    /**
+     * Mute (cancel audible) alarms for periodSec seconds, restarting any mute already running.
+     * In SdServer this is the full phone mute: alarms, fall alarms, SMS and phone call alerts
+     * are all suppressed for the period, exactly as with the phone's own mute button.
+     * @param source who asked for the mute (e.g. MUTE_SOURCE_WATCH), for the log.
+     */
+    default void startCancelAudible(long periodSec, String source) {
     }
 
-    /** End the current mute (cancel audible) period, if any. */
-    default void stopCancelAudible() {
+    /** End the current mute (cancel audible) period, if any.  @param source as above. */
+    default void stopCancelAudible(String source) {
     }
 
     /** Equivalent of the phone's 'Accept Alarm' action. */
