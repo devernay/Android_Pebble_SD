@@ -17,4 +17,28 @@ public interface SdDataReceiver {
     default boolean isDestroying() {
         return false;
     }
+
+    /*
+     * User actions forwarded from a watch (used by SdDataSourceAw for the Wear OS
+     * app's /osd/user_action messages).  These map onto the receiver's existing
+     * 'Cancel Audible' (mute) and 'Accept Alarm' mechanisms.  The defaults do nothing
+     * so existing receivers (including test fakes) are unaffected.
+     */
+
+    /** Mute (cancel audible) alarms for periodSec seconds, restarting any mute already running. */
+    default void startCancelAudible(long periodSec) {
+    }
+
+    /** End the current mute (cancel audible) period, if any. */
+    default void stopCancelAudible() {
+    }
+
+    /** Equivalent of the phone's 'Accept Alarm' action. */
+    default void acceptAlarm() {
+    }
+
+    /** Wall clock time (epoch ms) at which the current mute ends, or 0 if not muted. */
+    default long getCancelAudibleEndMs() {
+        return 0;
+    }
 }

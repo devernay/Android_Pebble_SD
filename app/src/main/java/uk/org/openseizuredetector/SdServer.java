@@ -158,6 +158,7 @@ public class SdServer extends Service implements SdDataReceiver {
     private CancelAudibleTimer mCancelAudibleTimer = null;
     private int mCancelAudiblePeriod = 10;  // Cancel Audible Period in minutes
     private long mCancelAudibleTimeRemaining = 0;
+    private volatile long mCancelAudibleEndMs = 0;  // epoch ms when the current cancel audible period ends
     private FaultTimer mFaultTimer = null;
     private CheckEventsTimer mEventsTimer = null;
     private int mFaultTimerPeriod = 30;  // Fault Timer Period in sec
@@ -2175,6 +2176,7 @@ public class SdServer extends Service implements SdDataReceiver {
     /**
      * set the alarm standing flags to false to allow alarm phase to reset to current value.
      */
+    @Override
     public void acceptAlarm() {
         Log.i(TAG, "acceptAlarm()");
         mSdData.alarmStanding = false;
@@ -2194,20 +2196,57 @@ public class SdServer extends Service implements SdDataReceiver {
         // after the required period.
         if (mCancelAudibleTimer != null) {
             Log.i(TAG, "cancelAudible(): cancel audible timer already running - cancelling it.");
-            mCancelAudibleTimer.cancel();
-            mCancelAudibleTimer = null;
-            mCancelAudible = false;
+            stopCancelAudible();
         } else {
             Log.i(TAG, "cancelAudible(): starting cancel audible timer");
-            mCancelAudible = true;
-            // Initialize the time remaining to the full duration before starting the timer
-            // so the UI displays the correct value immediately
-            mCancelAudibleTimeRemaining = mCancelAudiblePeriod * 60;
-            mCancelAudibleTimer =
-                    // conver to ms.
-                    new CancelAudibleTimer(mCancelAudiblePeriod * 60 * 1000, 1000);
-            mCancelAudibleTimer.start();
+            startCancelAudible(mCancelAudiblePeriod * 60L);
         }
+    }
+
+    /**
+     * Cancel audible alarms for periodSec seconds, restarting the timer if it is already
+     * running.  Used by cancelAudible() (phone UI button, CancelAudiblePeriod setting) and by
+     * the Wear OS watch app's Mute action (via SdDataSourceAw), which supplies its own period.
+     */
+    @Override
+    public void startCancelAudible(long periodSec) {
+        if (mCancelAudibleTimer != null) {
+            mCancelAudibleTimer.cancel();
+            mCancelAudibleTimer = null;
+        }
+        Log.i(TAG, "startCancelAudible(): cancelling audible alarms for " + periodSec + " s");
+        mCancelAudible = true;
+        // Initialize the time remaining to the full duration before starting the timer
+        // so the UI displays the correct value immediately
+        mCancelAudibleTimeRemaining = periodSec;
+        mCancelAudibleEndMs = System.currentTimeMillis() + periodSec * 1000;
+        mCancelAudibleTimer =
+                // conver to ms.
+                new CancelAudibleTimer(periodSec * 1000, 1000);
+        mCancelAudibleTimer.start();
+    }
+
+    /**
+     * End the cancel audible (mute) period early, if one is running.
+     */
+    @Override
+    public void stopCancelAudible() {
+        Log.i(TAG, "stopCancelAudible()");
+        if (mCancelAudibleTimer != null) {
+            mCancelAudibleTimer.cancel();
+            mCancelAudibleTimer = null;
+        }
+        mCancelAudible = false;
+        mCancelAudibleEndMs = 0;
+    }
+
+    /**
+     * @return the wall clock time (epoch ms) at which the current cancel audible period ends,
+     * or 0 if audible alarms are not cancelled.
+     */
+    @Override
+    public long getCancelAudibleEndMs() {
+        return mCancelAudible ? mCancelAudibleEndMs : 0;
     }
 
     public boolean isAudibleCancelled() {
