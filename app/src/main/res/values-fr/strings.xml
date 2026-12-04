@@ -964,4 +964,5 @@
     <string name="starting_server">Démarrage du serveur</string>
     <string name="no_network_connectivity_please_connect_to_download_ml_models">Aucune connexion réseau. Veuillez vous connecter à Internet pour télécharger des modèles ML.</string>
     <string name="no_more_unvalidated_events_to_modify">Il n\'y a plus d\'événements non validés à modifier.</string>
+    <string name="muted_until">Muet jusqu\'à %1$s</string>
 </resources>

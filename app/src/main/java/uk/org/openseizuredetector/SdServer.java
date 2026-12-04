@@ -147,6 +147,7 @@ public class SdServer extends Service implements SdDataReceiver {
     private Notification mNotification;
     private int mCurrentNotificationAlarmLevel = -999;
     private String mCurrentNotificationContent = null; // tracks last content text to avoid redundant notify() calls
+    private String mCurrentNotificationTitle = null;   // tracks last title (e.g. "Muted until HH:MM") likewise
     private long mLastNotificationPostTimeMs = 0L;     // timestamp of last actual notify() call
     // Android 13+ allows users to dismiss foreground service notifications. Re-post silently
     // at this interval so the notification reappears within one data cycle of being dismissed.
@@ -158,6 +159,7 @@ public class SdServer extends Service implements SdDataReceiver {
     private CancelAudibleTimer mCancelAudibleTimer = null;
     private int mCancelAudiblePeriod = 10;  // Cancel Audible Period in minutes
     private long mCancelAudibleTimeRemaining = 0;
+    private volatile long mCancelAudibleEndMs = 0;  // epoch ms when the current cancel audible period ends
     private FaultTimer mFaultTimer = null;
     private CheckEventsTimer mEventsTimer = null;
     private int mFaultTimerPeriod = 30;  // Fault Timer Period in sec
@@ -219,7 +221,8 @@ public class SdServer extends Service implements SdDataReceiver {
     private boolean mLatchAlarms = false;
     private int mLatchAlarmPeriod = 0;
     private LatchAlarmTimer mLatchAlarmTimer = null;
-    private boolean mCancelAudible = false;
+    // volatile: read on the Wear data source's keep-alive thread via getCancelAudibleEndMs().
+    private volatile boolean mCancelAudible = false;
     public boolean mAudibleAlarm = false;   // set to public because it is accessed by MainActivity
     private boolean mAudibleWarning = false;
     private boolean mAudibleFaultWarning = false;
@@ -258,7 +261,13 @@ public class SdServer extends Service implements SdDataReceiver {
     // data arrives while the same alarm condition is still active.  Cleared when the alarm
     // condition clears (OK / MUTE) or is accepted.
     private boolean mSmsEpisodeActive = false;
+    // True when an accept arrived while the SMS countdown was pending (see acceptAlarm()): the
+    // episode then ends at the first OK once the countdown is over, not straight away.
+    private boolean mSmsEpisodeEndDeferred = false;
     public SmsTimer mSmsTimer = null;  // Timer to wait for specified time before sending an alert to give the user chance to cancel it.
+    // True from startSmsTimer() until its posted runnable has created mSmsTimer, so that the
+    // countdown counts as pending in that window too (see isSmsCountdownPending()).
+    private volatile boolean mSmsTimerStartQueued = false;
     public int mSmsTimerSecs = 10;    // Time delay in seconds before sending SMS alert.
     private AlertDialog.Builder mSMSAlertDialog;   // Dialog shown during countdown to sending SMS.
 
@@ -1146,7 +1155,17 @@ public class SdServer extends Service implements SdDataReceiver {
                 break;
             default: // case 0 and anything else
                 iconId = R.drawable.star_of_life_24x24;
-                titleStr = getString(R.string.okBtnTxt);
+                // While the phone's mute (Cancel Audible) is active - from the phone's mute
+                // button or from the watch - alarms, SMS and phone calls are suppressed, so the
+                // persistent notification must not read "OK".
+                long muteEndMs = getCancelAudibleEndMs();
+                if (muteEndMs > 0) {
+                    titleStr = getString(R.string.muted_until,
+                            android.text.format.DateFormat.getTimeFormat(this)
+                                    .format(new java.util.Date(muteEndMs)));
+                } else {
+                    titleStr = getString(R.string.okBtnTxt);
+                }
                 channelId = NOTCH_OK;
                 break;
         }
@@ -1177,7 +1196,8 @@ public class SdServer extends Service implements SdDataReceiver {
         // Determine whether anything actually changed. If not, skip notify() entirely —
         // without setOnlyAlertOnce(), calling notify() on the same channel would re-trigger sound.
         boolean alarmLevelChanged = (alarmLevel != mCurrentNotificationAlarmLevel);
-        boolean contentChanged = !java.util.Objects.equals(contentStr, mCurrentNotificationContent);
+        boolean contentChanged = !java.util.Objects.equals(contentStr, mCurrentNotificationContent)
+                || !java.util.Objects.equals(titleStr, mCurrentNotificationTitle);
         if (!alarmLevelChanged && !contentChanged) {
             // Nothing changed in content or level, but Android 13+ allows users to swipe away
             // foreground service notifications. If the repost interval has elapsed, re-post
@@ -1237,6 +1257,7 @@ public class SdServer extends Service implements SdDataReceiver {
         mNM.notify(NOTIFICATION_ID, mNotification);
         mCurrentNotificationAlarmLevel = alarmLevel;
         mCurrentNotificationContent = contentStr;
+        mCurrentNotificationTitle = titleStr;
         mLastNotificationPostTimeMs = System.currentTimeMillis();
     }
 
@@ -1378,6 +1399,14 @@ public class SdServer extends Service implements SdDataReceiver {
                 // "no location" SMS while the original episode's location search is still in
                 // flight. The episode only ends when the carer actually acknowledges it
                 // (MUTE / acceptAlarm), see below.
+                if (mSmsEpisodeEndDeferred && !isSmsCountdownPending()) {
+                    // An accept arrived during the SMS countdown (see acceptAlarm()).  The
+                    // countdown is over and the alarm has cleared, so end the episode now, so
+                    // that a later alarm sends a fresh SMS.
+                    Log.i(TAG, "onSdDataReceived() - OK after an accept during the SMS countdown - ending SMS episode");
+                    mSmsEpisodeActive = false;
+                    mSmsEpisodeEndDeferred = false;
+                }
                 showNotification(0);
             }
         }
@@ -1387,6 +1416,7 @@ public class SdServer extends Service implements SdDataReceiver {
             sdData.alarmStanding = false;
             sdData.fallAlarmStanding = false;
             mSmsEpisodeActive = false;  // episode over - next alarm should send a fresh SMS
+            mSmsEpisodeEndDeferred = false;
             showNotification(0);
         }
         // Handle warning alarm state
@@ -2108,14 +2138,27 @@ public class SdServer extends Service implements SdDataReceiver {
      * Start the timer that will send and SMS alert after a given period.
      */
     private void startSmsTimer() {
+        // Never restart a countdown that is still running: restarting it would push the SMS
+        // back by the full delay (e.g. after an accept from the watch while the alarm stands).
+        if (isSmsCountdownPending()) {
+            Log.i(TAG, "startSmsTimer() - SMS countdown already pending - not restarting it");
+            return;
+        }
         if (mSmsTimer != null) {
-            Log.v(TAG, "startSmsTimer -timer already running - cancelling it");
+            Log.v(TAG, "startSmsTimer - previous (finished) timer - discarding it");
             mSmsTimer.cancel();
             mSmsTimer = null;
         }
         Log.v(TAG, "startSmsTimer() - starting SmsTimer");
+        mSmsTimerStartQueued = true;
         runOnUiThread(new Runnable() {
             public void run() {
+                if (!mSmsTimerStartQueued) {
+                    // stopSmsTimer() was called (e.g. mute) before this ran.
+                    Log.i(TAG, "startSmsTimer() - SMS timer stopped before it started - not starting it");
+                    return;
+                }
+                mSmsTimerStartQueued = false;
                 mSmsTimer =
                         new SmsTimer(mSmsTimerSecs * 1000, 1000);
                 mSmsTimer.start();
@@ -2123,11 +2166,22 @@ public class SdServer extends Service implements SdDataReceiver {
         });
     }
 
+    /**
+     * @return true while an SMS countdown is pending: queued by startSmsTimer() but not created
+     * yet, or created and not finished.  SmsTimer.mTimeLeft is -1 until the first onTick() and
+     * 0 only after onFinish(), hence != 0 rather than > 0.
+     */
+    boolean isSmsCountdownPending() {
+        SmsTimer timer = mSmsTimer;
+        return mSmsTimerStartQueued || (timer != null && timer.mTimeLeft != 0);
+    }
+
 
     /*
      * Cancel the SMS timer to prevent the SMS message being sent..
      */
     public void stopSmsTimer() {
+        mSmsTimerStartQueued = false;
         if (mSmsTimer != null) {
             Log.v(TAG, "stopSmsTimer(): cancelling Sms timer");
             mSmsTimer.cancel();
@@ -2175,11 +2229,25 @@ public class SdServer extends Service implements SdDataReceiver {
     /**
      * set the alarm standing flags to false to allow alarm phase to reset to current value.
      */
+    @Override
     public void acceptAlarm() {
         Log.i(TAG, "acceptAlarm()");
         mSdData.alarmStanding = false;
         mSdData.fallAlarmStanding = false;
-        mSmsEpisodeActive = false;  // #249 episode over - next alarm should send a fresh SMS
+        if (isSmsCountdownPending()) {
+            // An accept (watch Dismiss, Accept menu item, web /acceptalarm) must neither cancel
+            // nor restart a pending SMS countdown.  Keep the episode active so that the next
+            // ALARM does not start a new episode (which would restart the countdown and
+            // re-send the phone call alarm).  Cancelling the SMS is a deliberate act on the
+            // phone: the main screen's Accept button calls stopSmsTimer() first.
+            // The episode ends at the first OK after the countdown (see onSdDataReceived()).
+            Log.i(TAG, "acceptAlarm() - SMS countdown pending - keeping the SMS episode active"
+                    + " until the alarm clears");
+            mSmsEpisodeEndDeferred = true;
+        } else {
+            mSmsEpisodeActive = false;  // #249 episode over - next alarm should send a fresh SMS
+            mSmsEpisodeEndDeferred = false;
+        }
         if (mSdDataSource != null) {
             mSdDataSource.acceptAlarm();
         } else {
@@ -2194,20 +2262,63 @@ public class SdServer extends Service implements SdDataReceiver {
         // after the required period.
         if (mCancelAudibleTimer != null) {
             Log.i(TAG, "cancelAudible(): cancel audible timer already running - cancelling it.");
-            mCancelAudibleTimer.cancel();
-            mCancelAudibleTimer = null;
-            mCancelAudible = false;
+            stopCancelAudible("phone");
         } else {
             Log.i(TAG, "cancelAudible(): starting cancel audible timer");
-            mCancelAudible = true;
-            // Initialize the time remaining to the full duration before starting the timer
-            // so the UI displays the correct value immediately
-            mCancelAudibleTimeRemaining = mCancelAudiblePeriod * 60;
-            mCancelAudibleTimer =
-                    // conver to ms.
-                    new CancelAudibleTimer(mCancelAudiblePeriod * 60 * 1000, 1000);
-            mCancelAudibleTimer.start();
+            startCancelAudible(mCancelAudiblePeriod * 60L, "phone");
         }
+    }
+
+    /**
+     * Cancel audible alarms for periodSec seconds, restarting the timer if it is already
+     * running.  Used by cancelAudible() (phone UI button, CancelAudiblePeriod setting) and by
+     * the Wear OS watch app's Mute action (via SdDataSourceAw, which caps the watch's period).
+     * This is the full phone mute whatever the source: muteCheck() reports MUTE and stops the
+     * SMS timer, and sendSMSAlarm() sends neither SMS nor phone call alarms while it lasts.
+     * @param source who asked for the mute ("phone" or SdDataReceiver.MUTE_SOURCE_WATCH), logged.
+     */
+    @Override
+    public void startCancelAudible(long periodSec, String source) {
+        if (mCancelAudibleTimer != null) {
+            mCancelAudibleTimer.cancel();
+            mCancelAudibleTimer = null;
+        }
+        mCancelAudible = true;
+        // Initialize the time remaining to the full duration before starting the timer
+        // so the UI displays the correct value immediately
+        mCancelAudibleTimeRemaining = periodSec;
+        mCancelAudibleEndMs = System.currentTimeMillis() + periodSec * 1000;
+        Log.i(TAG, "startCancelAudible(): source=" + source + " - muting alarms, SMS and phone"
+                + " call alerts for " + periodSec + " s, until "
+                + new java.util.Date(mCancelAudibleEndMs));
+        mCancelAudibleTimer =
+                // conver to ms.
+                new CancelAudibleTimer(periodSec * 1000, 1000);
+        mCancelAudibleTimer.start();
+    }
+
+    /**
+     * End the cancel audible (mute) period early, if one is running.
+     */
+    @Override
+    public void stopCancelAudible(String source) {
+        Log.i(TAG, "stopCancelAudible(): source=" + source + " - ending mute (was muted="
+                + mCancelAudible + ")");
+        if (mCancelAudibleTimer != null) {
+            mCancelAudibleTimer.cancel();
+            mCancelAudibleTimer = null;
+        }
+        mCancelAudible = false;
+        mCancelAudibleEndMs = 0;
+    }
+
+    /**
+     * @return the wall clock time (epoch ms) at which the current cancel audible period ends,
+     * or 0 if audible alarms are not cancelled.
+     */
+    @Override
+    public long getCancelAudibleEndMs() {
+        return mCancelAudible ? mCancelAudibleEndMs : 0;
     }
 
     public boolean isAudibleCancelled() {
@@ -2601,16 +2712,6 @@ public class SdServer extends Service implements SdDataReceiver {
         }
     }
 
-    /**
-     * muteAlarm() - Public method for UI to call when user clicks mute button on phone
-     * Sets mCancelAudible flag to activate mute
-     */
-    public void muteAlarm() {
-        Log.i(TAG, "muteAlarm() - User clicked mute on phone UI");
-        mCancelAudible = true;
-        // The mute will be applied on next data reception via muteCheck()
-    }
-
 
     /*
      * Wait a given time, then send an SMS alert - the idea is to give the user time to cancel the
@@ -2791,7 +2892,13 @@ public class SdServer extends Service implements SdDataReceiver {
         @Override
         public void onFinish() {
             mCancelAudible = false;
-            Log.v(TAG, "mCancelAudibleTimer - removing cancelAudible flag");
+            mCancelAudibleEndMs = 0;
+            // Forget the finished timer, so that the next cancelAudible() starts a new mute
+            // rather than 'cancelling' this one.
+            if (mCancelAudibleTimer == this) {
+                mCancelAudibleTimer = null;
+            }
+            Log.i(TAG, "mCancelAudibleTimer - mute period ended - removing cancelAudible flag");
         }
 
         @Override
