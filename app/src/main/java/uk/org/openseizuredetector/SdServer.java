@@ -253,10 +253,12 @@ public class SdServer extends Service implements SdDataReceiver {
     private String mSMSMsgStr = "default SMS Message";
     private String mSMSFalseAlarmMsgStr = "default SMS False Alarm Message";
     public long mSMSTimeMillis = 0;  // last time we sent an SMS Alarm (limited to one per minute) - in milliseconds
-    // #249 - True once the first (no-location) SMS has been sent for the alarm episode currently
-    // standing.  Prevents re-sending / re-triggering a new location search every time new
-    // data arrives while the same alarm condition is still active.  Cleared when the alarm
-    // condition clears (OK / MUTE) or is accepted.
+    // #249 - True once the alarm episode currently standing has been dispatched through
+    // sendSMSAlarm(), i.e. the first (no-location) SMS countdown started and / or the phone call
+    // alarm sent (the name predates phone call alarms).  Prevents re-sending / re-triggering a
+    // new location search every time new data arrives while the same alarm condition is still
+    // active.  Never set while muted.  Cleared by MUTE or by acceptAlarm(); a dip back to OK
+    // alone does not end the episode (see onSdDataReceived()).
     private boolean mSmsEpisodeActive = false;
     public SmsTimer mSmsTimer = null;  // Timer to wait for specified time before sending an alert to give the user chance to cancel it.
     public int mSmsTimerSecs = 10;    // Time delay in seconds before sending SMS alert.
@@ -1434,21 +1436,26 @@ public class SdServer extends Service implements SdDataReceiver {
                 Log.w(TAG, "Problem checking DisplayMainActivityOnAlarm preference, defaulting to show: " + ex.toString());
                 showMainActivity();
             }
-            // Send SMS Alarm.
-            if (mSMSAlarm) {
+            // Send SMS and / or phone call alarm.
+            if (mCancelAudible || sdData.mMute != 0 || sdData.alarmState == AlarmState.MUTE) {
+                // Muted (watch mMute or phone Cancel Audible; checked on the sources, because the
+                // fault override can replace the MUTE state): send nothing and leave the episode
+                // un-started, so that an alarm still standing at unmute alerts.
+                Log.i(TAG, "Muted - not sending SMS / phone call alarm, episode not started");
+            } else if (mSMSAlarm || mPhoneAlarm) {
                 // #249 - Send once per alarm episode, not repeatedly while the alarm condition
                 // persists - repeated sends were racing with the async location search.
                 if (!mSmsEpisodeActive) {
+                    // sendSMSAlarm() also sends the phone call alarm if it is enabled.
                     sendSMSAlarm();
-                    sendPhoneAlarm();
                     mSmsEpisodeActive = true;
                 } else {
                     //mUtil.showToast(getString(R.string.SMSAlarmAlreadySentMsg));
-                    Log.v(TAG, "SMS Alarm already sent for this episode - not re-sending");
+                    Log.v(TAG, "SMS / phone call alarm already sent for this episode - not re-sending");
                 }
             } else {
                 //mUtil.showToast(getString(R.string.SMSAlarmDisabledNotSendingMsg));
-                Log.v(TAG, "mSMSAlarm is false - not sending");
+                Log.v(TAG, "mSMSAlarm and mPhoneAlarm are false - not sending");
             }
             Log.v(TAG, "calling startLatchTimer()");
             startLatchTimer();
@@ -1481,20 +1488,26 @@ public class SdServer extends Service implements SdDataReceiver {
                 Log.w(TAG, "Problem checking DisplayMainActivityOnAlarm preference, defaulting to show: " + ex.toString());
                 showMainActivity();
             }
-            // Send SMS Alarm.
-            if (mSMSAlarm) {
+            // Send SMS and / or phone call alarm.
+            if (mCancelAudible || sdData.mMute != 0 || sdData.alarmState == AlarmState.MUTE) {
+                // Muted (watch mMute or phone Cancel Audible; checked on the sources, because the
+                // fault override can replace the MUTE state): send nothing and leave the episode
+                // un-started, so that an alarm still standing at unmute alerts.
+                Log.i(TAG, "Muted - not sending SMS / phone call alarm, episode not started");
+            } else if (mSMSAlarm || mPhoneAlarm) {
                 // #249 - Send once per alarm episode, not repeatedly while the alarm condition
                 // persists - repeated sends were racing with the async location search.
                 if (!mSmsEpisodeActive) {
+                    // sendSMSAlarm() also sends the phone call alarm if it is enabled.
                     sendSMSAlarm();
                     mSmsEpisodeActive = true;
                 } else {
                     //mUtil.showToast(getString(R.string.SMSAlarmAlreadySentMsg));
-                    Log.v(TAG, "SMS Alarm already sent for this episode - not re-sending");
+                    Log.v(TAG, "SMS / phone call alarm already sent for this episode - not re-sending");
                 }
             } else {
                 //mUtil.showToast(getString(R.string.msmsalarm_false_msg));
-                Log.v(TAG, "mSMSAlarm is false - not sending");
+                Log.v(TAG, "mSMSAlarm and mPhoneAlarm are false - not sending");
             }
 
         }
@@ -1518,20 +1531,26 @@ public class SdServer extends Service implements SdDataReceiver {
                 Log.w(TAG, "Problem checking DisplayMainActivityOnAlarm preference, defaulting to show: " + ex.toString());
                 showMainActivity();
             }
-            // Send SMS Alarm.
-            if (mSMSAlarm) {
+            // Send SMS and / or phone call alarm.
+            if (mCancelAudible || sdData.mMute != 0 || sdData.alarmState == AlarmState.MUTE) {
+                // Muted (watch mMute or phone Cancel Audible; checked on the sources, because the
+                // fault override can replace the MUTE state): send nothing and leave the episode
+                // un-started, so that an alarm still standing at unmute alerts.
+                Log.i(TAG, "Muted - not sending SMS / phone call alarm, episode not started");
+            } else if (mSMSAlarm || mPhoneAlarm) {
                 // #249 - Send once per alarm episode, not repeatedly while the alarm condition
                 // persists - repeated sends were racing with the async location search.
                 if (!mSmsEpisodeActive) {
+                    // sendSMSAlarm() also sends the phone call alarm if it is enabled.
                     sendSMSAlarm();
                     mSmsEpisodeActive = true;
                 } else {
                     //mUtil.showToast(getString(R.string.SMSAlarmAlreadySentMsg));
-                    Log.v(TAG, "SMS Alarm already sent for this episode - not re-sending");
+                    Log.v(TAG, "SMS / phone call alarm already sent for this episode - not re-sending");
                 }
             } else {
                 //mUtil.showToast(getString(R.string.SMSAlarmDisabledNotSendingMsg));
-                Log.v(TAG, "mSMSAlarm is false - not sending");
+                Log.v(TAG, "mSMSAlarm and mPhoneAlarm are false - not sending");
             }
         }
 
@@ -1561,20 +1580,26 @@ public class SdServer extends Service implements SdDataReceiver {
                 Log.w(TAG, "Problem checking DisplayMainActivityOnAlarm preference, defaulting to show: " + ex.toString());
                 showMainActivity();
             }
-            // Send SMS Alarm.
-            if (mSMSAlarm) {
+            // Send SMS and / or phone call alarm.
+            if (mCancelAudible || sdData.mMute != 0 || sdData.alarmState == AlarmState.MUTE) {
+                // Muted (watch mMute or phone Cancel Audible; checked on the sources, because the
+                // fault override can replace the MUTE state): send nothing and leave the episode
+                // un-started, so that an alarm still standing at unmute alerts.
+                Log.i(TAG, "Muted - not sending SMS / phone call alarm, episode not started");
+            } else if (mSMSAlarm || mPhoneAlarm) {
                 // #249 - Send once per alarm episode, not repeatedly while the alarm condition
                 // persists - repeated sends were racing with the async location search.
                 if (!mSmsEpisodeActive) {
+                    // sendSMSAlarm() also sends the phone call alarm if it is enabled.
                     sendSMSAlarm();
                     mSmsEpisodeActive = true;
                 } else {
                     //mUtil.showToast(getString(R.string.sms_alarm_already_sent_msg));
-                    Log.v(TAG, "SMS Alarm already sent for this episode - not re-sending");
+                    Log.v(TAG, "SMS / phone call alarm already sent for this episode - not re-sending");
                 }
             } else {
                 //mUtil.showToast(getString(R.string.SMSAlarmDisabledNotSendingMsg));
-                Log.v(TAG, "mSMSAlarm is false - not sending");
+                Log.v(TAG, "mSMSAlarm and mPhoneAlarm are false - not sending");
             }
         }
 
@@ -2495,6 +2520,13 @@ public class SdServer extends Service implements SdDataReceiver {
             }
             Log.d(TAG, "updatePrefs() - mSMSAlarm = " + mSMSAlarm);
             mPhoneAlarm = SP.getBoolean("PhoneCallAlarm", false);
+            // As for SMS (#295): with the Network data source the monitored phone raises the
+            // alerts, so this phone must not dial too.  (Before the alarm dispatch fix this
+            // was implied by mSMSAlarm being false.)
+            if ("Network".equals(mSdDataSourceName)) {
+                mPhoneAlarm = false;
+                Log.i(TAG, "updatePrefs() - Network data source: phone call alarms suppressed");
+            }
             String SMSNumberStr = SP.getString("SMSNumbers", "SET_FROM_XML");
             mSMSNumbers = SMSNumberStr.split(",");
             Log.d(TAG, "updatePrefs() - SMSNumberStr = " + SMSNumberStr);
