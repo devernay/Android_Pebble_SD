@@ -2830,6 +2830,11 @@ public class SdServer extends Service implements SdDataReceiver {
         @Override
         public void onFinish() {
             mCancelAudible = false;
+            // Forget the finished timer, so that the next cancelAudible() starts a new mute
+            // rather than 'cancelling' this one.
+            if (mCancelAudibleTimer == this) {
+                mCancelAudibleTimer = null;
+            }
             Log.v(TAG, "mCancelAudibleTimer - removing cancelAudible flag");
         }
 

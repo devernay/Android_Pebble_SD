@@ -115,6 +115,17 @@ public class SdServerCancelAudibleTest {
         assertEquals(0L, mSdServer.getCancelAudibleEndMs());
     }
 
+    @Test
+    public void cancelAudible_afterMuteExpired_startsNewMute() throws Exception {
+        mSdServer.startCancelAudible(600);
+        finishCancelAudibleTimer();
+
+        // A single press of the phone's mute button after the previous mute ran out
+        // should mute again, not just 'cancel' the expired timer.
+        mSdServer.cancelAudible();
+        assertTrue(mSdServer.isAudibleCancelled());
+    }
+
     /**
      * Robolectric's ShadowCountDownTimer does not run the timer, so make the running
      * Cancel Audible timer finish, as it would at the end of the period.
