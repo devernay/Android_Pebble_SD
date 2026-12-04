@@ -1399,10 +1399,14 @@ public class SdServer extends Service implements SdDataReceiver {
                 // "no location" SMS while the original episode's location search is still in
                 // flight. The episode only ends when the carer actually acknowledges it
                 // (MUTE / acceptAlarm), see below.
-                if (mSmsEpisodeEndDeferred && !isSmsCountdownPending()) {
+                if (mSmsEpisodeEndDeferred && !isSmsCountdownPending()
+                        && !(sdData.mHRAlarmActive && sdData.mHRAlarmStanding)
+                        && !(sdData.mO2SatAlarmActive && sdData.mO2SatAlarmStanding)) {
                     // An accept arrived during the SMS countdown (see acceptAlarm()).  The
                     // countdown is over and the alarm has cleared, so end the episode now, so
-                    // that a later alarm sends a fresh SMS.
+                    // that a later alarm sends a fresh SMS.  An HR or O2 saturation alarm can
+                    // stand while the state is OK: the episode is not over then, otherwise the
+                    // HR / O2 block below would re-send in this same cycle.
                     Log.i(TAG, "onSdDataReceived() - OK after an accept during the SMS countdown - ending SMS episode");
                     mSmsEpisodeActive = false;
                     mSmsEpisodeEndDeferred = false;

@@ -75,8 +75,15 @@ public class SdServerAlarmActionsTest {
 
     /** One analysis result with the given state, then run what it posted to the main thread. */
     private void receive(int alarmState) {
+        receive(alarmState, false);
+    }
+
+    /** As receive(int), with an HR alarm standing (and enabled) if hrStanding. */
+    private void receive(int alarmState, boolean hrStanding) {
         SdData sdData = new SdData();
         sdData.alarmState = alarmState;
+        sdData.mHRAlarmActive = hrStanding;
+        sdData.mHRAlarmStanding = hrStanding;
         mSdServer.onSdDataReceived(sdData);
         shadowOf(Looper.getMainLooper()).idle();
     }
@@ -196,6 +203,31 @@ public class SdServerAlarmActionsTest {
 
         assertNotNull(mSdServer.mSmsTimer);
         assertNotSame("later alarm did not start a fresh SMS countdown", timer, mSdServer.mSmsTimer);
+    }
+
+    /**
+     * An HR alarm can stand while the state is OK.  A deferred accept must not end the episode
+     * then: the HR block would re-send the SMS and phone call alarm in the same cycle.
+     */
+    @Test
+    public void accept_duringSmsCountdown_hrStandingWithStateOk_episodeStaysOpen() {
+        receive(AlarmState.OK, true);
+        SdServer.SmsTimer timer = mSdServer.mSmsTimer;
+        assertNotNull("HR alarm should start the SMS countdown", timer);
+        mSdServer.acceptAlarm();             // watch Dismiss during the countdown
+        shadowOf(timer).invokeFinish();      // SMS sent, HR alarm still standing
+        long dialled = diallerBroadcasts();
+
+        receive(AlarmState.OK, true);
+        receive(AlarmState.OK, true);
+
+        assertSame("SMS countdown was restarted", timer, mSdServer.mSmsTimer);
+        assertEquals("phone call alarm re-sent", dialled, diallerBroadcasts());
+
+        receive(AlarmState.OK, false);       // HR alarm clears: the deferred accept ends the episode
+        receive(AlarmState.OK, true);        // a later HR alarm
+        assertNotSame("later HR alarm did not start a fresh SMS countdown", timer, mSdServer.mSmsTimer);
+        assertTrue(diallerBroadcasts() > dialled);
     }
 
     @Test
