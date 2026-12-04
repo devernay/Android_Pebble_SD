@@ -1434,13 +1434,13 @@ public class SdServer extends Service implements SdDataReceiver {
                 Log.w(TAG, "Problem checking DisplayMainActivityOnAlarm preference, defaulting to show: " + ex.toString());
                 showMainActivity();
             }
-            // Send SMS Alarm.
-            if (mSMSAlarm) {
+            // Send SMS and / or phone call alarm.
+            if (mSMSAlarm || mPhoneAlarm) {
                 // #249 - Send once per alarm episode, not repeatedly while the alarm condition
                 // persists - repeated sends were racing with the async location search.
                 if (!mSmsEpisodeActive) {
+                    // sendSMSAlarm() also sends the phone call alarm if it is enabled.
                     sendSMSAlarm();
-                    sendPhoneAlarm();
                     mSmsEpisodeActive = true;
                 } else {
                     //mUtil.showToast(getString(R.string.SMSAlarmAlreadySentMsg));
@@ -1448,7 +1448,7 @@ public class SdServer extends Service implements SdDataReceiver {
                 }
             } else {
                 //mUtil.showToast(getString(R.string.SMSAlarmDisabledNotSendingMsg));
-                Log.v(TAG, "mSMSAlarm is false - not sending");
+                Log.v(TAG, "mSMSAlarm and mPhoneAlarm are false - not sending");
             }
             Log.v(TAG, "calling startLatchTimer()");
             startLatchTimer();
@@ -1481,11 +1481,12 @@ public class SdServer extends Service implements SdDataReceiver {
                 Log.w(TAG, "Problem checking DisplayMainActivityOnAlarm preference, defaulting to show: " + ex.toString());
                 showMainActivity();
             }
-            // Send SMS Alarm.
-            if (mSMSAlarm) {
+            // Send SMS and / or phone call alarm.
+            if (mSMSAlarm || mPhoneAlarm) {
                 // #249 - Send once per alarm episode, not repeatedly while the alarm condition
                 // persists - repeated sends were racing with the async location search.
                 if (!mSmsEpisodeActive) {
+                    // sendSMSAlarm() also sends the phone call alarm if it is enabled.
                     sendSMSAlarm();
                     mSmsEpisodeActive = true;
                 } else {
@@ -1494,7 +1495,7 @@ public class SdServer extends Service implements SdDataReceiver {
                 }
             } else {
                 //mUtil.showToast(getString(R.string.msmsalarm_false_msg));
-                Log.v(TAG, "mSMSAlarm is false - not sending");
+                Log.v(TAG, "mSMSAlarm and mPhoneAlarm are false - not sending");
             }
 
         }
@@ -1518,11 +1519,12 @@ public class SdServer extends Service implements SdDataReceiver {
                 Log.w(TAG, "Problem checking DisplayMainActivityOnAlarm preference, defaulting to show: " + ex.toString());
                 showMainActivity();
             }
-            // Send SMS Alarm.
-            if (mSMSAlarm) {
+            // Send SMS and / or phone call alarm.
+            if (mSMSAlarm || mPhoneAlarm) {
                 // #249 - Send once per alarm episode, not repeatedly while the alarm condition
                 // persists - repeated sends were racing with the async location search.
                 if (!mSmsEpisodeActive) {
+                    // sendSMSAlarm() also sends the phone call alarm if it is enabled.
                     sendSMSAlarm();
                     mSmsEpisodeActive = true;
                 } else {
@@ -1531,7 +1533,7 @@ public class SdServer extends Service implements SdDataReceiver {
                 }
             } else {
                 //mUtil.showToast(getString(R.string.SMSAlarmDisabledNotSendingMsg));
-                Log.v(TAG, "mSMSAlarm is false - not sending");
+                Log.v(TAG, "mSMSAlarm and mPhoneAlarm are false - not sending");
             }
         }
 
@@ -1561,11 +1563,12 @@ public class SdServer extends Service implements SdDataReceiver {
                 Log.w(TAG, "Problem checking DisplayMainActivityOnAlarm preference, defaulting to show: " + ex.toString());
                 showMainActivity();
             }
-            // Send SMS Alarm.
-            if (mSMSAlarm) {
+            // Send SMS and / or phone call alarm.
+            if (mSMSAlarm || mPhoneAlarm) {
                 // #249 - Send once per alarm episode, not repeatedly while the alarm condition
                 // persists - repeated sends were racing with the async location search.
                 if (!mSmsEpisodeActive) {
+                    // sendSMSAlarm() also sends the phone call alarm if it is enabled.
                     sendSMSAlarm();
                     mSmsEpisodeActive = true;
                 } else {
@@ -1574,7 +1577,7 @@ public class SdServer extends Service implements SdDataReceiver {
                 }
             } else {
                 //mUtil.showToast(getString(R.string.SMSAlarmDisabledNotSendingMsg));
-                Log.v(TAG, "mSMSAlarm is false - not sending");
+                Log.v(TAG, "mSMSAlarm and mPhoneAlarm are false - not sending");
             }
         }
 
@@ -2495,6 +2498,12 @@ public class SdServer extends Service implements SdDataReceiver {
             }
             Log.d(TAG, "updatePrefs() - mSMSAlarm = " + mSMSAlarm);
             mPhoneAlarm = SP.getBoolean("PhoneCallAlarm", false);
+            // As for SMS (#295): with the Network data source the monitored phone raises the
+            // alerts, so this phone must not dial too.  (Before the alarm dispatch fix this
+            // was implied by mSMSAlarm being false.)
+            if ("Network".equals(mSdDataSourceName)) {
+                mPhoneAlarm = false;
+            }
             String SMSNumberStr = SP.getString("SMSNumbers", "SET_FROM_XML");
             mSMSNumbers = SMSNumberStr.split(",");
             Log.d(TAG, "updatePrefs() - SMSNumberStr = " + SMSNumberStr);
