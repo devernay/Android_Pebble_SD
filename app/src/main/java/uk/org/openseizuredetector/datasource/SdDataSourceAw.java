@@ -27,6 +27,7 @@ import uk.org.openseizuredetector.R;
 import uk.org.openseizuredetector.datasource.SdDataSource;
 import uk.org.openseizuredetector.datasource.SdDataSourceAw;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Handler;
 import androidx.preference.PreferenceManager;
 import uk.org.openseizuredetector.data.logging.Log;
@@ -61,6 +62,9 @@ import java.util.concurrent.TimeUnit;
  * - "/osd/accel_data" - Accelerometer data (raw samples)
  * - "/osd/settings" - Watch settings and battery status
  * - "/osd/hr_data" - Heart rate measurements
+ * - "/osd/user_action" - User actions from the watch UI (mute / unmute / accept), see handleUserAction()
+ *
+ * and sends "/osd/alarm_state" back to the watch (see buildAlarmStateJson()).
  */
 public class SdDataSourceAw extends SdDataSource implements MessageClient.OnMessageReceivedListener {
     private String TAG = "SdDataSourceAw";
@@ -72,6 +76,14 @@ public class SdDataSourceAw extends SdDataSource implements MessageClient.OnMess
     private static final String PATH_REQUEST_DATA = "/osd/request_data";
     private static final String PATH_ALARM_STATE = "/osd/alarm_state";
     private static final String PATH_SEND_SETTINGS = "/osd/send_settings";
+    static final String PATH_USER_ACTION = "/osd/user_action";
+    // Hard upper limit for a mute requested by the watch.  A watch mute is the full phone mute
+    // (alarms, SMS and phone calls), so it is also capped by the phone's own CancelAudiblePeriod
+    // setting, see watchMutePeriodSec().  Longer requests are clamped, not rejected.
+    static final long MAX_MUTE_PERIOD_SEC = 60 * 60;
+    // Same preference key and default (minutes) as SdServer.updatePrefs().
+    static final String PREF_CANCEL_AUDIBLE_PERIOD = "CancelAudiblePeriod";
+    static final int DEFAULT_CANCEL_AUDIBLE_PERIOD_MIN = 10;
 
     // Raw data storage
     private int MAX_RAW_DATA = 125;  // 5 seconds at 25 Hz
@@ -86,6 +98,12 @@ public class SdDataSourceAw extends SdDataSource implements MessageClient.OnMess
     private final Map<String, Long> mLastReceiveMsByPath = new HashMap<>();
     private final Map<String, Long> mLastSentMsByPath = new HashMap<>();
     private final Map<String, Long> mLastSeqByPath = new HashMap<>();
+
+    // Timing metadata of the latest /osd/accel_data message, echoed back in /osd/alarm_state
+    // so the watch can measure the alarm round trip latency (-1 = not known).
+    private volatile long mLastAccelSeq = -1L;
+    private volatile long mLastAccelSentMs = -1L;
+    private volatile long mLastAccelReceivedMs = -1L;
     
     // Keep-alive timer to maintain connection with watch
     private ScheduledExecutorService mKeepAliveExecutor;
@@ -160,7 +178,7 @@ public class SdDataSourceAw extends SdDataSource implements MessageClient.OnMess
         long receivedMs = System.currentTimeMillis();
 
         Log.v(TAG, "onMessageReceived: " + path);
-        logTimingDiagnostics(path, data, receivedMs);
+        TimingMetadata timing = logTimingDiagnostics(path, data, receivedMs);
 
         // Mark that we've received data from the watch
         mWatchAppRunningCheck = true;
@@ -170,11 +188,16 @@ public class SdDataSourceAw extends SdDataSource implements MessageClient.OnMess
 
         try {
             if (path.equals(PATH_ACCEL_DATA)) {
+                mLastAccelSeq = timing.hasMetadata ? timing.seq : -1L;
+                mLastAccelSentMs = timing.hasMetadata ? timing.sentMs : -1L;
+                mLastAccelReceivedMs = timing.hasMetadata ? receivedMs : -1L;
                 handleAccelData(data);
             } else if (path.equals(PATH_SETTINGS)) {
                 handleSettings(data);
             } else if (path.equals(PATH_HR_DATA)) {
                 handleHrData(data);
+            } else if (path.equals(PATH_USER_ACTION)) {
+                handleUserAction(data);
             } else {
                 Log.w(TAG, "Unknown message path: " + path);
             }
@@ -195,14 +218,14 @@ public class SdDataSourceAw extends SdDataSource implements MessageClient.OnMess
         }
     }
 
-    private void logTimingDiagnostics(String path, byte[] data, long receivedMs) {
+    private TimingMetadata logTimingDiagnostics(String path, byte[] data, long receivedMs) {
         Long previousReceive = mLastReceiveMsByPath.put(path, receivedMs);
         long rxDeltaMs = previousReceive == null ? -1L : receivedMs - previousReceive;
 
         TimingMetadata timing = extractTimingMetadata(data);
         if (!timing.hasMetadata) {
             Log.i(TAG, "rxTiming path=" + path + " rxDeltaMs=" + rxDeltaMs + " metadata=none");
-            return;
+            return timing;
         }
 
         Long previousSeq = mLastSeqByPath.put(path, timing.seq);
@@ -223,6 +246,7 @@ public class SdDataSourceAw extends SdDataSource implements MessageClient.OnMess
                         " rxDeltaMs=" + rxDeltaMs +
                         " transitMs=" + transitMs
         );
+        return timing;
     }
 
     private TimingMetadata extractTimingMetadata(byte[] data) {
@@ -330,7 +354,7 @@ public class SdDataSourceAw extends SdDataSource implements MessageClient.OnMess
         doAnalysis();
 
         // Send alarm state back to watch
-        sendAlarmStateToWatch();
+        sendAlarmStateToWatch(true);
     }
 
     /**
@@ -392,13 +416,149 @@ public class SdDataSourceAw extends SdDataSource implements MessageClient.OnMess
     }
 
     /**
+     * Handle a user action from the watch UI.  Expected format (see the watch app's
+     * SensorDataService.requestPauseAlarms() / cancelPause() / dismissAlarm()):
+     *   {"action":"mute","seconds":N}  - mute (cancel audible) alarms for N seconds
+     *   {"action":"unmute"}            - end the current mute early
+     *   {"action":"accept"}            - accept the alarm, as the phone's Accept Alarm action does
+     * The actions use the receiver's (SdServer's) existing Cancel Audible and Accept Alarm
+     * mechanisms.  Malformed messages and unknown actions are logged and ignored.
+     * "mute" is the full phone mute (alarms, fall alarms, SMS and phone calls), as with the
+     * phone's mute button.  Its period is clamped to watchMutePeriodSec(); "seconds" may be a
+     * JSON number or a numeric string ("600"), as org.json's optLong() accepts both.
+     * "accept" never cancels or restarts a pending SMS countdown (see SdServer.acceptAlarm()).
+     * Called on the main thread (Wearable MessageClient listener), like the phone UI buttons.
+     */
+    void handleUserAction(byte[] data) {
+        // A message already queued on the main looper can be delivered while SdServer is being
+        // destroyed; don't start a mute timer on a dead service.  (mIsStarted is not checked:
+        // the listener is only registered between start() and stop().)
+        if (mSdDataReceiver.isDestroying()) {
+            Log.w(TAG, "handleUserAction(): receiver is shutting down - ignoring user action");
+            return;
+        }
+        String action;
+        JSONObject json;
+        try {
+            json = new JSONObject(new String(data, StandardCharsets.UTF_8));
+            action = json.getString("action");
+        } catch (Exception e) {
+            Log.w(TAG, "handleUserAction(): ignoring malformed user action: " + e.toString());
+            return;
+        }
+        Log.i(TAG, "handleUserAction(): action=" + action);
+        switch (action) {
+            case "mute":
+                long requestedSec = json.optLong("seconds", -1L);
+                if (requestedSec <= 0) {
+                    Log.w(TAG, "handleUserAction(): ignoring mute with missing or invalid seconds: "
+                            + json.opt("seconds"));
+                    return;
+                }
+                long periodSec = watchMutePeriodSec(requestedSec, cancelAudiblePeriodPref());
+                if (periodSec < requestedSec) {
+                    Log.w(TAG, "handleUserAction(): watch asked to mute for " + requestedSec
+                            + " s - clamped to " + periodSec + " s (CancelAudiblePeriod / "
+                            + MAX_MUTE_PERIOD_SEC + " s limit)");
+                }
+                Log.i(TAG, "handleUserAction(): mute from watch for " + periodSec + " s");
+                mSdDataReceiver.startCancelAudible(periodSec, SdDataReceiver.MUTE_SOURCE_WATCH);
+                break;
+            case "unmute":
+                mSdDataReceiver.stopCancelAudible(SdDataReceiver.MUTE_SOURCE_WATCH);
+                break;
+            case "accept":
+                mSdDataReceiver.acceptAlarm();
+                break;
+            default:
+                Log.w(TAG, "handleUserAction(): ignoring unknown action: " + action);
+                return;
+        }
+        // Tell the watch about the new mute state straight away rather than waiting for the
+        // next analysis cycle or keep-alive.  muted_until_ms is the real end of the mute (after
+        // any clamping).  alarm_state is still the last analysed state (muteCheck() only runs
+        // at the next analysis), e.g. ALARM just after a mute or MUTE just after an unmute;
+        // the watch gates its alerting on muted_until_ms, so this only delays its display.
+        sendAlarmStateToWatch(false);
+    }
+
+    /** The CancelAudiblePeriod preference string, or null if it can't be read. */
+    private String cancelAudiblePeriodPref() {
+        try {
+            return PreferenceManager.getDefaultSharedPreferences(mContext)
+                    .getString(PREF_CANCEL_AUDIBLE_PERIOD, null);
+        } catch (Exception e) {  // e.g. stored with another type
+            return null;
+        }
+    }
+
+    /**
+     * Length of a mute requested by the watch:
+     * min(requestedSec, CancelAudiblePeriod minutes * 60, MAX_MUTE_PERIOD_SEC).
+     * CancelAudiblePeriod is a free-text preference; as in SdServer.updatePrefs(), a missing or
+     * unparsable value means the default of 10 minutes.  A value of 0 or less (which would mute
+     * the phone button for no time at all) also falls back to the default here, so that the
+     * watch's mute still works.
+     * @param requestedSec the watch's request, > 0.
+     */
+    static long watchMutePeriodSec(long requestedSec, String cancelAudiblePeriodPref) {
+        long periodMin;
+        try {
+            periodMin = Integer.parseInt(cancelAudiblePeriodPref);
+        } catch (Exception e) {  // null or not an integer
+            periodMin = DEFAULT_CANCEL_AUDIBLE_PERIOD_MIN;
+        }
+        if (periodMin <= 0) {
+            periodMin = DEFAULT_CANCEL_AUDIBLE_PERIOD_MIN;
+        }
+        return Math.min(requestedSec, Math.min(periodMin * 60L, MAX_MUTE_PERIOD_SEC));
+    }
+
+    /**
+     * Build the /osd/alarm_state message for the watch.
+     * @param nowMs current time (epoch ms), sent as phone_sent_ms.
+     * @param echoAccelTiming true if this message is the response to the accel data message
+     *                        that triggered this analysis, in which case its seq / sent_ms /
+     *                        receive time are echoed so the watch can measure the round trip
+     *                        (transport plus processing).  The analysed window mostly holds
+     *                        earlier batches, so this is not the sensor-to-alarm latency.
+     *                        Keep-alive and
+     *                        user action messages do not echo them (the watch then ignores the
+     *                        latency), as the round trip would include the time since the last
+     *                        accel message.
+     */
+    JSONObject buildAlarmStateJson(long nowMs, boolean echoAccelTiming) throws JSONException {
+        SharedPreferences SP = PreferenceManager.getDefaultSharedPreferences(mContext);
+        JSONObject json = new JSONObject();
+        json.put("alarm_state", mSdData.alarmState);
+        json.put("alarm_phrase", mSdData.alarmPhrase);
+        // Phone's Cancel Audible (mute) end time, 0 if not muted.  Phone wall clock (epoch ms):
+        // the watch compares it with its own clock, so this relies on Wear OS time sync.
+        json.put("muted_until_ms", mSdDataReceiver.getCancelAudibleEndMs());
+        // The phone's AudibleAlarm / AudibleWarning preferences only control the phone's own
+        // sounds, so they must never turn the watch's alerts off (the watch treats
+        // audible_*_enabled=false as "no alert at all", not even vibration):
+        // - ALARM: always enabled; vibration only when the phone's audible alarm is off.
+        // - WARNING: always enabled; the watch's warning is vibration only anyway.
+        // AudibleAlarm: same key and default as SdServer.updatePrefs().
+        json.put("audible_alarm_enabled", true);
+        json.put("audible_warning_enabled", true);
+        json.put("vibrate_only_alerts", !SP.getBoolean("AudibleAlarm", true));
+        if (echoAccelTiming) {
+            json.put("accel_seq", mLastAccelSeq);
+            json.put("accel_sent_ms", mLastAccelSentMs);
+            json.put("phone_received_ms", mLastAccelReceivedMs);
+        }
+        json.put("phone_sent_ms", nowMs);
+        return json;
+    }
+
+    /**
      * Send alarm state back to watch
      */
-    private void sendAlarmStateToWatch() {
+    private void sendAlarmStateToWatch(boolean echoAccelTiming) {
         try {
-            JSONObject json = new JSONObject();
-            json.put("alarm_state", mSdData.alarmState);
-            json.put("alarm_phrase", mSdData.alarmPhrase);
+            JSONObject json = buildAlarmStateJson(System.currentTimeMillis(), echoAccelTiming);
 
             byte[] data = json.toString().getBytes(StandardCharsets.UTF_8);
             sendMessageToWatch(PATH_ALARM_STATE, data);
@@ -486,7 +646,7 @@ public class SdDataSourceAw extends SdDataSource implements MessageClient.OnMess
 
         mKeepAliveExecutor = Executors.newScheduledThreadPool(1);
         mKeepAliveExecutor.scheduleAtFixedRate(
-                this::sendAlarmStateToWatch,
+                () -> sendAlarmStateToWatch(false),
                 KEEP_ALIVE_INTERVAL_MS,  // Initial delay
                 KEEP_ALIVE_INTERVAL_MS,  // Repeat interval
                 TimeUnit.MILLISECONDS

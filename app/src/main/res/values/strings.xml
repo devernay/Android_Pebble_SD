@@ -1017,6 +1017,7 @@
     <string name="starting_server">Starting Server</string>
     <string name="no_network_connectivity_please_connect_to_download_ml_models">No network connectivity. Please connect to download ML models.</string>
     <string name="no_more_unvalidated_events_to_modify">No more unvalidated events to modify.</string>
+    <string name="muted_until">Muted until %1$s</string>
     <string name="tab_all">ALL</string>
     <string name="advanced_show_all_algs">Show all algorithms</string>
     <string name="advanced_show_all_algs_summary">In the ALL tab, also show the algorithms that are currently not selected</string>
