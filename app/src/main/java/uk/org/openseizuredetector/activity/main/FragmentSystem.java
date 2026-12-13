@@ -1,5 +1,7 @@
 package uk.org.openseizuredetector.activity.main;
 import uk.org.openseizuredetector.R;
+import uk.org.openseizuredetector.discovery.OsdNetworkInfo;
+import uk.org.openseizuredetector.discovery.OsdServiceAdvertiser;
 
 import android.graphics.Color;
 import android.os.Bundle;
@@ -23,11 +25,14 @@ import java.util.Objects;
 import uk.org.openseizuredetector.data.AlarmState;
 
 /**
- * The system sections of the main display. In Advanced Mode this one class is used for three
- * separate full-width sections (see AdvancedSections): the status texts (server status, data
- * source, watch status), the signal strength history graph and the battery history graph.
- * Which one an instance shows is chosen with newInstance(); the layout contains all three
- * blocks and the ones not wanted are hidden (and not updated).
+ * The system screens of the main display.
+ *  - PART_TAB (default, "new FragmentSystem()"): the normal "System" tab, exactly as it always
+ *    was (layout fragment_system: texts, signal graph and battery graph).
+ *  - PART_STATUS / PART_SIGNAL / PART_BATTERY: three separate full-width sections of the "ALL"
+ *    tab (see AdvancedSections): the status texts (server status, data source, watch status),
+ *    the signal strength history graph and the battery history graph. They use the layout
+ *    fragment_system_all, which contains all three blocks; the ones not wanted are hidden (and
+ *    not updated). Choose with newInstance().
  */
 public class FragmentSystem extends FragmentOsdBaseClass {
     String TAG = "FragmentSystem";
@@ -37,7 +42,9 @@ public class FragmentSystem extends FragmentOsdBaseClass {
     public static final int PART_BATTERY = 2;
     private static final String ARG_PART = "part";
 
-    private int mPart = PART_STATUS;
+    public static final int PART_TAB = 3;
+
+    private int mPart = PART_TAB;
 
     public static FragmentSystem newInstance(int part) {
         FragmentSystem f = new FragmentSystem();
@@ -65,8 +72,9 @@ public class FragmentSystem extends FragmentOsdBaseClass {
         super.onCreate(savedInstanceState);
         Bundle args = getArguments();
         if (args != null) {
-            mPart = args.getInt(ARG_PART, PART_STATUS);
+            mPart = args.getInt(ARG_PART, PART_TAB);
         }
+        mInAll = (mPart != PART_TAB);
     }
 
 
@@ -74,20 +82,23 @@ public class FragmentSystem extends FragmentOsdBaseClass {
     public View onCreateView(LayoutInflater inflater, ViewGroup container,
                              Bundle savedInstanceState) {
         // Inflate the layout for this fragment
-        return inflater.inflate(R.layout.fragment_system, container, false);
+        return inflater.inflate(mPart == PART_TAB ? R.layout.fragment_system : R.layout.fragment_system_all,
+                container, false);
     }
 
     public void onViewCreated(View view, Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
 
         // Show only the part of the layout this instance is for.
-        setBlockVisible(R.id.system_status_block, mPart == PART_STATUS);
-        setBlockVisible(R.id.system_signal_block, mPart == PART_SIGNAL);
-        setBlockVisible(R.id.system_batt_block, mPart == PART_BATTERY);
+        if (mPart != PART_TAB) {
+            setBlockVisible(R.id.system_status_block, mPart == PART_STATUS);
+            setBlockVisible(R.id.system_signal_block, mPart == PART_SIGNAL);
+            setBlockVisible(R.id.system_batt_block, mPart == PART_BATTERY);
+        }
 
         // Setup battery history chart
         mBattLineChart = null;
-        if (mPart == PART_BATTERY) {
+        if (mPart == PART_BATTERY || mPart == PART_TAB) {
             mBattLineChart = mRootView.findViewById(R.id.system_batt_line_chart);
             if (mBattLineChart != null) {
                 setupBatteryChart();
@@ -96,7 +107,7 @@ public class FragmentSystem extends FragmentOsdBaseClass {
 
         // Setup signal strength history chart
         mSignalLineChart = null;
-        if (mPart == PART_SIGNAL) {
+        if (mPart == PART_SIGNAL || mPart == PART_TAB) {
             mSignalLineChart = mRootView.findViewById(R.id.system_signal_line_chart);
             if (mSignalLineChart != null) {
                 setupSignalChart();
@@ -202,7 +213,7 @@ public class FragmentSystem extends FragmentOsdBaseClass {
     @Override
     protected void updateUi() {
         // The graph-only instances have no text to update.
-        if (mPart != PART_STATUS) {
+        if (mPart != PART_STATUS && mPart != PART_TAB) {
             return;
         }
         TextView tv;
@@ -240,7 +251,17 @@ public class FragmentSystem extends FragmentOsdBaseClass {
                 }
             }
             tv = (TextView) mRootView.findViewById(R.id.serverIpTv);
-            tv.setText(getString(R.string.AccessServerAt) + "\nhttp://" + mUtil.getLocalIpAddress() + ":8080");
+            if (mConnection.mBound && "Network".equals(mConnection.mSdServer.mSdDataSourceName)) {
+                // The web server is never started with the Network data source.
+                tv.setText(R.string.access_server_unavailable_network);
+            } else {
+                // Address on Wi-Fi/Ethernet; the old lookup is the fallback (e.g. phone used as hotspot).
+                String lanIp = OsdNetworkInfo.getLanIpAddress(requireContext());
+                if (lanIp == null) lanIp = String.valueOf(mUtil.getLocalIpAddress());
+                tv.setText(getString(R.string.AccessServerAt) + "\nhttp://" + lanIp + ":8080\n"
+                        + getString(R.string.access_server_device_name,
+                                OsdServiceAdvertiser.getAdvertisedName(requireContext())));
+            }
             tv.setBackgroundColor(okColour);
             tv.setTextColor(okTextColour);
         } else {
