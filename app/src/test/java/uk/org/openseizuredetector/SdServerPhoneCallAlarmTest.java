@@ -5,7 +5,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
-import static org.robolectric.Shadows.shadowOf;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowApplication;
+import org.robolectric.shadows.ShadowLooper;
 
 import android.app.Application;
 import android.content.Context;
@@ -100,7 +102,7 @@ public class SdServerPhoneCallAlarmTest {
         sdData.mMute = mute;
         sdData.mHrFrozenFaultStanding = hrFrozenFault;
         mSdServer.onSdDataReceived(sdData);
-        shadowOf(Looper.getMainLooper()).idle();
+        Shadow.<ShadowLooper>extract(Looper.getMainLooper()).idle();
     }
 
     private void receiveHr(int cycles, int mute) {
@@ -114,7 +116,7 @@ public class SdServerPhoneCallAlarmTest {
     }
 
     private long diallerBroadcasts() {
-        List<Intent> intents = shadowOf(mApp).getBroadcastIntents();
+        List<Intent> intents = Shadow.<ShadowApplication>extract(mApp).getBroadcastIntents();
         return intents.stream().filter(i -> DIALLER_ALARM.equals(i.getAction())).count();
     }
 
