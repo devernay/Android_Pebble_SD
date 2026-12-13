@@ -17,7 +17,7 @@ import org.robolectric.shadows.ShadowCountDownTimer;
 
 import java.lang.reflect.Field;
 
-import static org.robolectric.Shadows.shadowOf;
+import org.robolectric.shadow.api.Shadow;
 
 /**
  * Tests for SdServer's Cancel Audible (mute) timer, which is shared by the phone UI's
@@ -139,7 +139,7 @@ public class SdServerCancelAudibleTest {
         f.setAccessible(true);
         CountDownTimer timer = (CountDownTimer) f.get(mSdServer);
         assertNotNull("cancel audible timer not running", timer);
-        ShadowCountDownTimer shadowTimer = shadowOf(timer);
+        ShadowCountDownTimer shadowTimer = Shadow.<ShadowCountDownTimer>extract(timer);
         assertTrue(shadowTimer.hasStarted());
         shadowTimer.invokeFinish();
     }

@@ -7,7 +7,11 @@ import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
-import static org.robolectric.Shadows.shadowOf;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowCountDownTimer;
+import org.robolectric.shadows.ShadowNotificationManager;
+import org.robolectric.shadows.ShadowApplication;
+import org.robolectric.shadows.ShadowLooper;
 
 import android.app.Application;
 import android.app.Notification;
@@ -85,17 +89,17 @@ public class SdServerAlarmActionsTest {
         sdData.mHRAlarmActive = hrStanding;
         sdData.mHRAlarmStanding = hrStanding;
         mSdServer.onSdDataReceived(sdData);
-        shadowOf(Looper.getMainLooper()).idle();
+        Shadow.<ShadowLooper>extract(Looper.getMainLooper()).idle();
     }
 
     private long diallerBroadcasts() {
-        List<Intent> intents = shadowOf(mApp).getBroadcastIntents();
+        List<Intent> intents = Shadow.<ShadowApplication>extract(mApp).getBroadcastIntents();
         return intents.stream().filter(i -> DIALLER_ALARM.equals(i.getAction())).count();
     }
 
     private String notificationTitle() {
         NotificationManager nm = (NotificationManager) mApp.getSystemService(Context.NOTIFICATION_SERVICE);
-        List<Notification> all = shadowOf(nm).getAllNotifications();
+        List<Notification> all = Shadow.<ShadowNotificationManager>extract(nm).getAllNotifications();
         assertFalse("no notification posted", all.isEmpty());
         return String.valueOf(all.get(all.size() - 1).extras.getCharSequence(Notification.EXTRA_TITLE));
     }
@@ -114,7 +118,7 @@ public class SdServerAlarmActionsTest {
         receive(AlarmState.ALARM); // the seizure is still detected
 
         assertSame("SMS countdown was restarted", timer, mSdServer.mSmsTimer);
-        assertTrue(shadowOf(timer).hasStarted());
+        assertTrue(Shadow.<ShadowCountDownTimer>extract(timer).hasStarted());
         assertEquals("phone call alarm re-sent", dialled, diallerBroadcasts());
     }
 
@@ -123,7 +127,7 @@ public class SdServerAlarmActionsTest {
         receive(AlarmState.ALARM);
         SdServer.SmsTimer timer = mSdServer.mSmsTimer;
         assertNotNull(timer);
-        shadowOf(timer).invokeTick(20_000);
+        Shadow.<ShadowCountDownTimer>extract(timer).invokeTick(20_000);
         long dialled = diallerBroadcasts();
 
         for (int i = 0; i < 3; i++) {  // repeated Dismiss taps while the alarm stands
@@ -145,7 +149,7 @@ public class SdServerAlarmActionsTest {
         assertTrue(mSdServer.isSmsCountdownPending());
 
         mSdServer.acceptAlarm();
-        shadowOf(Looper.getMainLooper()).idle();
+        Shadow.<ShadowLooper>extract(Looper.getMainLooper()).idle();
         SdServer.SmsTimer timer = mSdServer.mSmsTimer;
         assertNotNull(timer);
         receive(AlarmState.ALARM);
@@ -158,7 +162,7 @@ public class SdServerAlarmActionsTest {
         receive(AlarmState.ALARM);
         SdServer.SmsTimer timer = mSdServer.mSmsTimer;
         assertNotNull(timer);
-        shadowOf(timer).invokeFinish();  // SMS sent
+        Shadow.<ShadowCountDownTimer>extract(timer).invokeFinish();  // SMS sent
         assertEquals(0L, timer.mTimeLeft);
         assertFalse(mSdServer.isSmsCountdownPending());
         long dialled = diallerBroadcasts();
@@ -178,7 +182,7 @@ public class SdServerAlarmActionsTest {
         receive(AlarmState.ALARM);
         SdServer.SmsTimer timer = mSdServer.mSmsTimer;
         mSdServer.acceptAlarm();
-        shadowOf(timer).invokeFinish();  // SMS sent, alarm still standing
+        Shadow.<ShadowCountDownTimer>extract(timer).invokeFinish();  // SMS sent, alarm still standing
         long dialled = diallerBroadcasts();
 
         receive(AlarmState.ALARM);
@@ -196,7 +200,7 @@ public class SdServerAlarmActionsTest {
         receive(AlarmState.OK);              // countdown still pending: episode stays open
         receive(AlarmState.ALARM);
         assertSame("SMS countdown was restarted", timer, mSdServer.mSmsTimer);
-        shadowOf(timer).invokeFinish();      // SMS sent
+        Shadow.<ShadowCountDownTimer>extract(timer).invokeFinish();      // SMS sent
         receive(AlarmState.OK);              // alarm clears: the deferred accept ends the episode
 
         receive(AlarmState.ALARM);           // a later seizure
@@ -215,7 +219,7 @@ public class SdServerAlarmActionsTest {
         SdServer.SmsTimer timer = mSdServer.mSmsTimer;
         assertNotNull("HR alarm should start the SMS countdown", timer);
         mSdServer.acceptAlarm();             // watch Dismiss during the countdown
-        shadowOf(timer).invokeFinish();      // SMS sent, HR alarm still standing
+        Shadow.<ShadowCountDownTimer>extract(timer).invokeFinish();      // SMS sent, HR alarm still standing
         long dialled = diallerBroadcasts();
 
         receive(AlarmState.OK, true);
@@ -236,7 +240,7 @@ public class SdServerAlarmActionsTest {
         sdData.alarmState = AlarmState.ALARM;
         mSdServer.onSdDataReceived(sdData);
         mSdServer.stopSmsTimer();
-        shadowOf(Looper.getMainLooper()).idle();
+        Shadow.<ShadowLooper>extract(Looper.getMainLooper()).idle();
 
         assertNull(mSdServer.mSmsTimer);
         assertFalse(mSdServer.isSmsCountdownPending());
