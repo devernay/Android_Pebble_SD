@@ -23,6 +23,7 @@ import androidx.preference.PreferenceManager;
 
 import uk.org.openseizuredetector.R;
 import uk.org.openseizuredetector.activity.bluetooth.BLEScanActivity;
+import uk.org.openseizuredetector.discovery.OsdDiscoveryDialog;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.textfield.TextInputLayout;
 
@@ -294,16 +295,21 @@ public class OnboardingDataSourceConfigFragment extends Fragment {
         TextView validationText = configView.findViewById(R.id.ip_validation_text);
         MaterialButton retryButton = configView.findViewById(R.id.btn_retry_validation);
 
+        // "Find my OSD phone" - searches the local network and fills in the address.
+        addFindDeviceButton(ipInputLayout, ipInput);
+
         // Load saved IP if available
         String savedIp = mPrefs.getString("NetworkIP", "");
         if (!savedIp.isEmpty()) {
             ipInput.setText(savedIp);
+            // We do not validate the IP address, so we can support hostnames as well.
             // Validate the saved IP on fragment load
-            if (isValidIpAddress(savedIp)) {
-                validationText.setText(getString(R.string.validating_server));
-                validationText.setTextColor(requireContext().getColor(android.R.color.darker_gray));
-                validateServer(savedIp, validationText, retryButton);
-            }
+            //if (isValidIpAddress(savedIp)) {
+            //    validationText.setText(getString(R.string.validating_server));
+            //    validationText.setTextColor(requireContext().getColor(android.R.color.darker_gray));
+            //    validateServer(savedIp, validationText, retryButton);
+            //}
+            validateServer(savedIp, validationText, retryButton);
         }
 
         // Validate IP address as user types
@@ -321,7 +327,12 @@ public class OnboardingDataSourceConfigFragment extends Fragment {
                     validationText.setText(getString(R.string.enter_ip_address_prompt));
                     validationText.setTextColor(requireContext().getColor(android.R.color.darker_gray));
                     disableNextButton();
-                } else if (isValidIpAddress(ip)) {
+                }  else {
+                    validateServer(ip, validationText, retryButton);
+                }
+                /**
+                 * // We no longer check for a valid IP address so that we can support hostnames as well as ip addresses.
+                 else if (isValidIpAddress(ip)) {
                     ipInputLayout.setError(null);
                     validationText.setText(getString(R.string.validating_server));
                     validationText.setTextColor(requireContext().getColor(android.R.color.darker_gray));
@@ -332,6 +343,7 @@ public class OnboardingDataSourceConfigFragment extends Fragment {
                     validationText.setTextColor(requireContext().getColor(android.R.color.holo_orange_light));
                     disableNextButton();
                 }
+                 */
             }
 
             @Override
@@ -340,13 +352,47 @@ public class OnboardingDataSourceConfigFragment extends Fragment {
 
         retryButton.setOnClickListener(v -> {
             String ip = ipInput.getText().toString().trim();
+            /*
+            We no longer check for a valid IP address so that we can support hostnames as well as ip addresses.
             if (isValidIpAddress(ip)) {
                 validationText.setText(getString(R.string.validating_server));
                 validationText.setTextColor(requireContext().getColor(android.R.color.darker_gray));
                 retryButton.setVisibility(View.GONE);
                 validateServer(ip, validationText, retryButton);
             }
+             */
+            validateServer(ip, validationText, retryButton);
         });
+    }
+
+    /**
+     * Adds a "Find my OSD phone on the network" button below the address field. Choosing a phone
+     * from the list fills in its IP address, which then goes through the normal validation.
+     */
+    private void addFindDeviceButton(TextInputLayout ipInputLayout, EditText ipInput) {
+        final Runnable openList = () -> OsdDiscoveryDialog.show(requireActivity(), service -> {
+            OsdDiscoveryDialog.rememberChoice(requireContext(), service);
+            ipInput.setText(service.host);
+            ipInput.setSelection(ipInput.getText().length());
+        });
+
+        ViewGroup parent = (ViewGroup) ipInputLayout.getParent();
+        if (parent instanceof LinearLayout) {
+            MaterialButton button = new MaterialButton(requireContext(), null,
+                    com.google.android.material.R.attr.materialButtonOutlinedStyle);
+            button.setText(R.string.discovery_find_button);
+            button.setOnClickListener(v -> openList.run());
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = (int) (8 * getResources().getDisplayMetrics().density);
+            parent.addView(button, parent.indexOfChild(ipInputLayout) + 1, lp);
+        } else {
+            // Unexpected layout: fall back to a search icon inside the text field.
+            ipInputLayout.setEndIconMode(TextInputLayout.END_ICON_CUSTOM);
+            ipInputLayout.setEndIconDrawable(android.R.drawable.ic_menu_search);
+            ipInputLayout.setEndIconContentDescription(getString(R.string.discovery_find_button));
+            ipInputLayout.setEndIconOnClickListener(v -> openList.run());
+        }
     }
 
     /**
@@ -415,7 +461,7 @@ public class OnboardingDataSourceConfigFragment extends Fragment {
         new Thread(() -> {
             try {
                 String url = "http://" + ip + ":8080/data";
-                Log.i(TAG, "Validating server at: " + url);
+                Log.i(TAG, "validateServer(): Validating server at: " + url);
 
                 java.net.HttpURLConnection connection = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
                 connection.setRequestMethod("GET");
@@ -425,7 +471,7 @@ public class OnboardingDataSourceConfigFragment extends Fragment {
                 int responseCode = connection.getResponseCode();
                 connection.disconnect();
 
-                Log.i(TAG, "Server validation response code: " + responseCode);
+                Log.i(TAG, "validateServer(): Server validation response code: " + responseCode);
 
                 requireActivity().runOnUiThread(() -> {
                     if (responseCode == 200) {
@@ -435,7 +481,7 @@ public class OnboardingDataSourceConfigFragment extends Fragment {
                     }
                 });
             } catch (Exception e) {
-                Log.e(TAG, "Server validation failed: " + e.getMessage());
+                Log.e(TAG, "validateServer(): Server validation failed: " + e.getMessage());
                 requireActivity().runOnUiThread(() -> showValidationError(validationText, retryButton));
             }
         }).start();
