@@ -257,9 +257,9 @@ public class SdServer extends Service implements SdDataReceiver {
     // sendSMSAlarm(), i.e. the first (no-location) SMS countdown started and / or the phone call
     // alarm sent (the name predates phone call alarms).  Prevents re-sending / re-triggering a
     // new location search every time new data arrives while the same alarm condition is still
-    // active.  Never set while muted.  Ended by MUTE, by acceptAlarm(), or (#387) when no alarm
-    // has been dispatched for SMS_EPISODE_TIMEOUT_MS; a brief dip back to OK alone does not
-    // end the episode (see onSdDataReceived() and smsEpisodeAllowsSend()).
+    // active.  Never set while muted.  Ended by MUTE, by an accept (see acceptAlarm()), or
+    // (#387) when no alarm has been dispatched for SMS_EPISODE_TIMEOUT_MS; a brief dip back to
+    // OK alone does not end the episode (see onSdDataReceived() and smsEpisodeAllowsSend()).
     private boolean mSmsEpisodeActive = false;
     // #387 - Time an alarm was last handled for SMS purposes.  Used to end the episode after a
     // period with no alarm, so that a later seizure sends a fresh SMS.

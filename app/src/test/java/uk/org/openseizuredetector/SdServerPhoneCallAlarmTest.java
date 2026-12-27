@@ -3,10 +3,13 @@ package uk.org.openseizuredetector;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowApplication;
+import org.robolectric.shadows.ShadowCountDownTimer;
 import org.robolectric.shadows.ShadowLooper;
 
 import android.app.Application;
@@ -40,7 +43,8 @@ import uk.org.openseizuredetector.utils.OsdUtil;
  * whether or not SMS alarms are enabled, and never when it is disabled.  Covered too: the HR
  * and O2 saturation alarms, mute from the watch (SdData.mMute) and from the phone (Cancel
  * Audible) - nothing is sent while muted, and an alarm still standing at unmute alerts - an
- * accept while the alarm stands, and the Network data source forcing both alerts off.
+ * accept while the alarm stands, the #387 episode timeout (a new episode after a minute with
+ * no alarm dispatched), and the Network data source forcing both alerts off.
  * The service is constructed but not created (onCreate() starts the whole server); the few
  * fields onSdDataReceived() needs are set by reflection.  There is no seizure detector, so
  * the alarm state passed in is used as is.
@@ -118,6 +122,16 @@ public class SdServerPhoneCallAlarmTest {
     private long diallerBroadcasts() {
         List<Intent> intents = Shadow.<ShadowApplication>extract(mApp).getBroadcastIntents();
         return intents.stream().filter(i -> DIALLER_ALARM.equals(i.getAction())).count();
+    }
+
+    /**
+     * Pretends that the last alarm dispatch (#387, mSmsEpisodeLastAlarmMillis) happened ms
+     * earlier, instead of waiting for SMS_EPISODE_TIMEOUT_MS (1 min) to pass.
+     */
+    private void ageLastAlarm(long ms) throws Exception {
+        Field f = SdServer.class.getDeclaredField("mSmsEpisodeLastAlarmMillis");
+        f.setAccessible(true);
+        f.setLong(mSdServer, f.getLong(mSdServer) - ms);
     }
 
     /** Two analysis cycles of the same alarm episode. */
@@ -307,6 +321,93 @@ public class SdServerPhoneCallAlarmTest {
         configure(false, true);
         receive(AlarmState.ALARM);
         mSdServer.acceptAlarm();
+        receive(AlarmState.ALARM);
+        assertEquals(2, diallerBroadcasts());
+    }
+
+    // --- #387 episode timeout (SMS_EPISODE_TIMEOUT_MS = 1 min with no alarm dispatched) ---
+
+    @Test
+    public void timeout_phoneOnly_alarmAfterOneMinuteWithoutAlarm_callsAgain() throws Exception {
+        configure(false, true);
+        receive(AlarmState.ALARM);
+        receive(AlarmState.OK);
+        assertEquals(1, diallerBroadcasts());
+        ageLastAlarm(61_000);
+        receive(AlarmState.ALARM);  // a later, separate seizure
+        assertNull(mSdServer.mSmsTimer);
+        assertEquals(2, diallerBroadcasts());
+    }
+
+    @Test
+    public void timeout_phoneOnly_alarmWithinOneMinute_doesNotCallAgain() throws Exception {
+        configure(false, true);
+        receive(AlarmState.ALARM);
+        receive(AlarmState.OK);     // a brief dip back to OK (#249)
+        ageLastAlarm(59_000);
+        receive(AlarmState.ALARM);
+        assertEquals(1, diallerBroadcasts());
+    }
+
+    /** Each cycle of a standing alarm refreshes the timeout, so a long alarm stays one episode. */
+    @Test
+    public void timeout_alarmStandingForMinutes_doesNotCallAgain() throws Exception {
+        configure(false, true);
+        receive(AlarmState.ALARM);
+        for (int i = 0; i < 4; i++) {
+            ageLastAlarm(50_000);
+            receive(AlarmState.ALARM);
+        }
+        assertEquals(1, diallerBroadcasts());
+    }
+
+    /** As above, for an HR alarm standing while the state is OK. */
+    @Test
+    public void timeout_hrStandingForMinutes_doesNotCallAgain() throws Exception {
+        configure(false, true);
+        receiveHr(1, 0);
+        for (int i = 0; i < 4; i++) {
+            ageLastAlarm(50_000);
+            receiveHr(1, 0);
+        }
+        assertEquals(1, diallerBroadcasts());
+    }
+
+    @Test
+    public void timeout_smsOn_alarmAfterOneMinuteWithoutAlarm_startsFreshSmsCountdown() throws Exception {
+        configure(true, false);
+        receive(AlarmState.ALARM);
+        SdServer.SmsTimer first = mSdServer.mSmsTimer;
+        assertNotNull("SMS countdown not started", first);
+        Shadow.<ShadowCountDownTimer>extract(first).invokeFinish();  // first SMS sent
+        receive(AlarmState.OK);
+        receive(AlarmState.ALARM);  // within the minute: same episode
+        assertNotNull(mSdServer.mSmsTimer);
+        assertSame("SMS countdown restarted within the timeout", first, mSdServer.mSmsTimer);
+        receive(AlarmState.OK);
+        ageLastAlarm(61_000);
+        receive(AlarmState.ALARM);  // a later, separate seizure
+        assertNotNull(mSdServer.mSmsTimer);
+        assertNotSame("no fresh SMS countdown after the timeout", first, mSdServer.mSmsTimer);
+        assertEquals(0, diallerBroadcasts());
+    }
+
+    /**
+     * The mute gate comes first: an alarm during a mute sends nothing even when the timeout
+     * has passed, and the alarm still standing at unmute alerts once.
+     */
+    @Test
+    public void timeout_passedWhileMuted_sendsNothingUntilUnmute() throws Exception {
+        configure(false, true);
+        receive(AlarmState.ALARM);
+        assertEquals(1, diallerBroadcasts());
+        mSdServer.cancelAudible();  // phone mute button
+        ageLastAlarm(61_000);
+        receive(AlarmState.ALARM);
+        receive(AlarmState.ALARM);
+        assertEquals("called while muted", 1, diallerBroadcasts());
+        mSdServer.cancelAudible();  // unmute, alarm still standing
+        receive(AlarmState.ALARM);
         receive(AlarmState.ALARM);
         assertEquals(2, diallerBroadcasts());
     }
