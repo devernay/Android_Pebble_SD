@@ -383,6 +383,43 @@ public class SdServerAlarmActionsTest {
         assertFalse("title=" + title, title.equals("OK"));
     }
 
+    /** The title changes when the mute starts and ends, not at the next analysis cycle. */
+    @Test
+    public void notification_followsMuteStartAndEnd_withoutWaitingForData() {
+        receive(AlarmState.OK);
+        assertEquals("OK", notificationTitle());
+
+        mSdServer.startCancelAudible(600, "watch");
+        assertTrue(notificationTitle().startsWith("Muted until "));
+
+        mSdServer.stopCancelAudible("watch");
+        assertEquals("OK", notificationTitle());
+    }
+
+    @Test
+    public void notification_saysOkAgain_whenMutePeriodEnds() throws Exception {
+        receive(AlarmState.OK);
+        mSdServer.startCancelAudible(600, "watch");
+        assertTrue(notificationTitle().startsWith("Muted until "));
+
+        Field f = SdServer.class.getDeclaredField("mCancelAudibleTimer");
+        f.setAccessible(true);
+        Shadow.<ShadowCountDownTimer>extract(f.get(mSdServer)).invokeFinish();
+
+        assertEquals("OK", notificationTitle());
+    }
+
+    /** A standing ALARM notification is not replaced by the mute: that is left to the next cycle. */
+    @Test
+    public void mute_duringAlarmNotification_leavesItToTheNextCycle() {
+        receive(AlarmState.ALARM);
+        String alarmTitle = notificationTitle();
+
+        mSdServer.startCancelAudible(600, "watch");
+
+        assertEquals(alarmTitle, notificationTitle());
+    }
+
     @Test
     public void notification_saysOkAgain_afterMuteEnds() {
         mSdServer.startCancelAudible(600, "watch");

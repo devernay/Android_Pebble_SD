@@ -2336,6 +2336,7 @@ public class SdServer extends Service implements SdDataReceiver {
                 // conver to ms.
                 new CancelAudibleTimer(periodSec * 1000, 1000);
         mCancelAudibleTimer.start();
+        refreshMuteNotification();
     }
 
     /**
@@ -2351,6 +2352,19 @@ public class SdServer extends Service implements SdDataReceiver {
         }
         mCancelAudible = false;
         mCancelAudibleEndMs = 0;
+        refreshMuteNotification();
+    }
+
+    /**
+     * Update the persistent notification's "Muted until HH:MM" / "OK" title straight away when
+     * a mute starts or ends, rather than at the next analysis cycle.  Only while it shows the
+     * OK level (OK or MUTE): a WARNING, ALARM or FAULT notification is left to
+     * onSdDataReceived().  Same channel and level, so no sound is played.
+     */
+    private void refreshMuteNotification() {
+        if (mCurrentNotificationAlarmLevel == 0) {
+            showNotification(0);
+        }
     }
 
     /**
@@ -2957,6 +2971,7 @@ public class SdServer extends Service implements SdDataReceiver {
                 mCancelAudibleTimer = null;
             }
             Log.i(TAG, "mCancelAudibleTimer - mute period ended - removing cancelAudible flag");
+            refreshMuteNotification();
         }
 
         @Override
