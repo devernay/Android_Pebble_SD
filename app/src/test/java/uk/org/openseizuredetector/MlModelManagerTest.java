@@ -48,7 +48,7 @@ public class MlModelManagerTest {
         server.shutdown();
     }
 
-    @org.junit.Ignore("Covered by instrumentation tests; Volley not reliable in local unit tests")
+    @org.junit.Ignore("Volley not reliable in local unit tests; NOT covered elsewhere: MlModelManagerInstrumentedTest has no such test yet")
     @Test
     public void testGetMlModelIndex_networkFailure() throws Exception {
         // Simulate network failure
@@ -71,7 +71,7 @@ public class MlModelManagerTest {
         assertNull("Index should be null on failure", result[0]);
     }
 
-    @org.junit.Ignore("Covered by instrumentation tests; Volley not reliable in local unit tests")
+    @org.junit.Ignore("Volley not reliable in local unit tests; NOT covered elsewhere: MlModelManagerInstrumentedTest has no such test yet")
     @Test
     public void testGetMlModelIndex_invalidJson() throws Exception {
         server.enqueue(new MockResponse().setResponseCode(200).setBody("not a json array"));
