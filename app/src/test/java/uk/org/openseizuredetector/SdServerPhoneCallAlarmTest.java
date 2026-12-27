@@ -255,6 +255,22 @@ public class SdServerPhoneCallAlarmTest {
         assertEquals(0, diallerBroadcasts());
     }
 
+    /**
+     * The phone-mute twin of hr_watchMuteWithFrozenHrFault_sendsNothing: the fault override
+     * replaces MUTE with FAULT, so only the mCancelAudible term of the dispatch gate keeps the
+     * muted cycles from starting the episode (which would then send nothing at unmute).
+     */
+    @Test
+    public void hr_phoneMuteWithFrozenHrFault_alertsAtUnmute() throws Exception {
+        configure(false, true);
+        mSdServer.cancelAudible();  // mute
+        for (int i = 0; i < 2; i++) receive(AlarmState.OK, true, false, 0, true);
+        assertEquals(0, diallerBroadcasts());
+        mSdServer.cancelAudible();  // unmute, HR alarm and fault still standing
+        receive(AlarmState.OK, true, false, 0, true);
+        assertEquals(1, diallerBroadcasts());
+    }
+
     /** Unlike alarm_whileMuted_sendsNothing, this reaches the HR dispatch block while muted. */
     @Test
     public void phoneMute_hrStanding_sendsNothing() throws Exception {
