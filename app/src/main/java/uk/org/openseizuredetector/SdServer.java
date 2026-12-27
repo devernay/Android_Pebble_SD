@@ -256,12 +256,16 @@ public class SdServer extends Service implements SdDataReceiver {
     private String[] mSMSNumbers;
     private String mSMSMsgStr = "default SMS Message";
     private String mSMSFalseAlarmMsgStr = "default SMS False Alarm Message";
-    public long mSMSTimeMillis = 0;  // last time we sent an SMS Alarm (limited to one per minute) - in milliseconds
     // #249 - True once the first (no-location) SMS has been sent for the alarm episode currently
     // standing.  Prevents re-sending / re-triggering a new location search every time new
-    // data arrives while the same alarm condition is still active.  Cleared when the alarm
-    // condition clears (OK / MUTE) or is accepted.
+    // data arrives while the same alarm condition is still active.  Ended by MUTE, accept, or
+    // when no alarm has been standing for SMS_EPISODE_TIMEOUT_MS (#387).
     private boolean mSmsEpisodeActive = false;
+    // #387 - Time an alarm was last handled for SMS purposes.  Used to end the episode after a
+    // period with no alarm, so that a later seizure sends a fresh SMS.
+    // SMS_EPISODE_TIMEOUT_MS is the time after which a new alarm is considered a new episode for SMS purposes.
+    private long mSmsEpisodeLastAlarmMillis = 0;
+    private static final long SMS_EPISODE_TIMEOUT_MS = 1 * 60 * 1000;   // 1 minute of inactivity enables further SMS alarms to be sent.
     // True when an accept arrived while the SMS countdown was pending (see acceptAlarm()): the
     // episode then ends at the first OK once the countdown is over, not straight away.
     private boolean mSmsEpisodeEndDeferred = false;
@@ -656,10 +660,6 @@ public class SdServer extends Service implements SdDataReceiver {
         Log.i(TAG, "SdServer.onStartCommand() - starting SdDataSource");
         mSdDataSource.start();
 
-
-        // Record last time we sent an SMS so we can limit rate of SMS
-        // sending to one per minute.   We set it to one minute ago (60000 milliseconds)
-        mSMSTimeMillis = System.currentTimeMillis() - 60000;
 
 
         // Start timer to log data regularly..
@@ -1405,8 +1405,8 @@ public class SdServer extends Service implements SdDataReceiver {
                 // to OK (e.g. a flapping alarm condition) should not be treated as the episode
                 // ending - otherwise a re-trigger a moment later would send a duplicate
                 // "no location" SMS while the original episode's location search is still in
-                // flight. The episode only ends when the carer actually acknowledges it
-                // (MUTE / acceptAlarm), see below.
+                // flight. The episode ends on MUTE / acceptAlarm, or (#387) when no alarm has
+                // been standing for SMS_EPISODE_TIMEOUT_MS - see smsEpisodeAllowsSend().
                 if (mSmsEpisodeEndDeferred && !isSmsCountdownPending()
                         && !(sdData.mHRAlarmActive && sdData.mHRAlarmStanding)
                         && !(sdData.mO2SatAlarmActive && sdData.mO2SatAlarmStanding)) {
@@ -1427,7 +1427,7 @@ public class SdServer extends Service implements SdDataReceiver {
             sdData.alarmPhrase = getString(R.string.mute);
             sdData.alarmStanding = false;
             sdData.fallAlarmStanding = false;
-            mSmsEpisodeActive = false;  // episode over - next alarm should send a fresh SMS
+            mSmsEpisodeActive = false;
             mSmsEpisodeEndDeferred = false;
             showNotification(0);
         }
@@ -1480,7 +1480,7 @@ public class SdServer extends Service implements SdDataReceiver {
             if (mSMSAlarm) {
                 // #249 - Send once per alarm episode, not repeatedly while the alarm condition
                 // persists - repeated sends were racing with the async location search.
-                if (!mSmsEpisodeActive) {
+                if (smsEpisodeAllowsSend()) {
                     sendSMSAlarm();
                     sendPhoneAlarm();
                     mSmsEpisodeActive = true;
@@ -1527,7 +1527,7 @@ public class SdServer extends Service implements SdDataReceiver {
             if (mSMSAlarm) {
                 // #249 - Send once per alarm episode, not repeatedly while the alarm condition
                 // persists - repeated sends were racing with the async location search.
-                if (!mSmsEpisodeActive) {
+                if (smsEpisodeAllowsSend()) {
                     sendSMSAlarm();
                     mSmsEpisodeActive = true;
                 } else {
@@ -1564,7 +1564,7 @@ public class SdServer extends Service implements SdDataReceiver {
             if (mSMSAlarm) {
                 // #249 - Send once per alarm episode, not repeatedly while the alarm condition
                 // persists - repeated sends were racing with the async location search.
-                if (!mSmsEpisodeActive) {
+                if (smsEpisodeAllowsSend()) {
                     sendSMSAlarm();
                     mSmsEpisodeActive = true;
                 } else {
@@ -1607,7 +1607,7 @@ public class SdServer extends Service implements SdDataReceiver {
             if (mSMSAlarm) {
                 // #249 - Send once per alarm episode, not repeatedly while the alarm condition
                 // persists - repeated sends were racing with the async location search.
-                if (!mSmsEpisodeActive) {
+                if (smsEpisodeAllowsSend()) {
                     sendSMSAlarm();
                     mSmsEpisodeActive = true;
                 } else {
@@ -2237,6 +2237,27 @@ public class SdServer extends Service implements SdDataReceiver {
             mLatchAlarmTimer = null;
         }
     }
+
+    /**
+     * #387 - Called each time an alarm condition is handled.  Ends the SMS episode if no alarm
+     * has been handled for SMS_EPISODE_TIMEOUT_MS, then returns true if an SMS should be sent for
+     * this alarm.  If not, the user is told by toast (once per episode).
+     */
+    private boolean smsEpisodeAllowsSend() {
+        long now = System.currentTimeMillis();
+        if (mSmsEpisodeActive && (now - mSmsEpisodeLastAlarmMillis) > SMS_EPISODE_TIMEOUT_MS) {
+            Log.i(TAG, "smsEpisodeAllowsSend() - no alarm for " + SMS_EPISODE_TIMEOUT_MS / 1000 + " sec - ending SMS episode");
+            mSmsEpisodeActive = false;
+        }
+        mSmsEpisodeLastAlarmMillis = now;
+        if (!mSmsEpisodeActive) {
+            return true;
+        }
+
+        mUtil.showToast(getString(R.string.sms_alarm_already_sent_msg));
+        return false;
+    }
+
 
     /**
      * set the alarm standing flags to false to allow alarm phase to reset to current value.
