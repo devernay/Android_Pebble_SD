@@ -1,5 +1,6 @@
 package uk.org.openseizuredetector.activity.main;
 import uk.org.openseizuredetector.R;
+import uk.org.openseizuredetector.SdServer;
 
 import android.content.SharedPreferences;
 import android.graphics.Color;
@@ -27,6 +28,16 @@ import uk.org.openseizuredetector.motd.MotdStore;
 import uk.org.openseizuredetector.utils.PreferenceUtils;
 
 public class FragmentCommon extends FragmentOsdBaseClass {
+
+    /**
+     * @return true while the SMS countdown is running, so that the Accept button cancels the
+     * SMS.  SmsTimer.mTimeLeft is -1 until the first onTick() and 0 only after onFinish(),
+     * hence != 0: with > 0, an Accept in the first second of the countdown did not cancel it.
+     */
+    static boolean isSmsCountdownRunning(SdServer sdServer) {
+        SdServer.SmsTimer timer = sdServer.mSmsTimer;
+        return timer != null && timer.mTimeLeft != 0;
+    }
     String TAG = "FragmentCommon";
 
     // Store mode state for dynamic UI generation (e.g. algorithm badges)
@@ -76,8 +87,7 @@ public class FragmentCommon extends FragmentOsdBaseClass {
             public void onClick(View v) {
                 Log.v(TAG, "acceptAlarmButton.onClick()");
                 if (mConnection.mBound) {
-                    if ((mConnection.mSdServer.mSmsTimer != null)
-                            && (mConnection.mSdServer.mSmsTimer.mTimeLeft > 0)) {
+                    if (isSmsCountdownRunning(mConnection.mSdServer)) {
                         Log.i(TAG, "acceptAlarmButton.onClick() - Stopping SMS Timer");
                         mUtil.showToast(getString(R.string.SMSAlarmCancelledMsg));
                         mConnection.mSdServer.stopSmsTimer();
