@@ -92,6 +92,16 @@ public class SdServerAlarmActionsTest {
         Shadow.<ShadowLooper>extract(Looper.getMainLooper()).idle();
     }
 
+    /** As receive(int), with an O2 saturation alarm standing (and enabled) if o2Standing. */
+    private void receiveO2(int alarmState, boolean o2Standing) {
+        SdData sdData = new SdData();
+        sdData.alarmState = alarmState;
+        sdData.mO2SatAlarmActive = o2Standing;
+        sdData.mO2SatAlarmStanding = o2Standing;
+        mSdServer.onSdDataReceived(sdData);
+        Shadow.<ShadowLooper>extract(Looper.getMainLooper()).idle();
+    }
+
     /**
      * Pretends that the last alarm dispatch (#387, mSmsEpisodeLastAlarmMillis) happened ms
      * earlier, instead of waiting for SMS_EPISODE_TIMEOUT_MS (1 min) to pass.
@@ -244,6 +254,28 @@ public class SdServerAlarmActionsTest {
         assertTrue(diallerBroadcasts() > dialled);
     }
 
+    /** The O2 saturation twin of the HR test above. */
+    @Test
+    public void accept_duringSmsCountdown_o2StandingWithStateOk_episodeStaysOpen() {
+        receiveO2(AlarmState.OK, true);
+        SdServer.SmsTimer timer = mSdServer.mSmsTimer;
+        assertNotNull("O2 alarm should start the SMS countdown", timer);
+        mSdServer.acceptAlarm();             // watch Dismiss during the countdown
+        Shadow.<ShadowCountDownTimer>extract(timer).invokeFinish();      // SMS sent, O2 alarm still standing
+        long dialled = diallerBroadcasts();
+
+        receiveO2(AlarmState.OK, true);
+        receiveO2(AlarmState.OK, true);
+
+        assertSame("SMS countdown was restarted", timer, mSdServer.mSmsTimer);
+        assertEquals("phone call alarm re-sent", dialled, diallerBroadcasts());
+
+        receiveO2(AlarmState.OK, false);     // O2 alarm clears: the deferred accept ends the episode
+        receiveO2(AlarmState.OK, true);      // a later O2 alarm
+        assertNotSame("later O2 alarm did not start a fresh SMS countdown", timer, mSdServer.mSmsTimer);
+        assertTrue(diallerBroadcasts() > dialled);
+    }
+
     @Test
     public void stopSmsTimer_beforeQueuedStartRuns_cancelsIt() {
         SdData sdData = new SdData();
@@ -306,6 +338,30 @@ public class SdServerAlarmActionsTest {
 
         assertSame("the old accept ended the new episode", second, mSdServer.mSmsTimer);
         assertEquals(dialledNew, diallerBroadcasts());
+    }
+
+    /**
+     * SMSDelayPeriod longer than the #387 timeout: after more than a minute with no alarm, a
+     * new alarm starts a new episode while the first countdown is still running.  That
+     * countdown must not be restarted (it would push the SMS back by the full delay); the new
+     * episode's phone call alarm is sent.
+     */
+    @Test
+    public void longSmsDelay_timeoutDuringCountdown_doesNotRestartIt() throws Exception {
+        mSdServer.mSmsTimerSecs = 120;
+        receive(AlarmState.ALARM);
+        SdServer.SmsTimer timer = mSdServer.mSmsTimer;
+        assertNotNull(timer);
+        Shadow.<ShadowCountDownTimer>extract(timer).invokeTick(50_000);
+        receive(AlarmState.OK);
+        long dialled = diallerBroadcasts();
+        ageLastAlarm(61_000);
+
+        receive(AlarmState.ALARM);           // new episode, first countdown still pending
+
+        assertSame("SMS countdown was restarted", timer, mSdServer.mSmsTimer);
+        assertEquals(50_000L, timer.mTimeLeft);
+        assertTrue("no phone call alarm for the new episode", diallerBroadcasts() > dialled);
     }
 
     // ------------------------------------------------------------- mute

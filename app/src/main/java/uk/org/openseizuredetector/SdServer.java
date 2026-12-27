@@ -2153,6 +2153,10 @@ public class SdServer extends Service implements SdDataReceiver {
     private void startSmsTimer() {
         // Never restart a countdown that is still running: restarting it would push the SMS
         // back by the full delay (e.g. after an accept from the watch while the alarm stands).
+        // Reachable when SMSDelayPeriod is longer than SMS_EPISODE_TIMEOUT_MS: after more than
+        // a minute with no alarm, the #387 timeout starts a new episode while the previous
+        // countdown is still running.  That countdown then sends the SMS for both episodes,
+        // and the new episode's phone call alarm is sent as usual.
         if (isSmsCountdownPending()) {
             Log.i(TAG, "startSmsTimer() - SMS countdown already pending - not restarting it");
             return;
