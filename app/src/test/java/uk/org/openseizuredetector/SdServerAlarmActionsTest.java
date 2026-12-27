@@ -92,6 +92,16 @@ public class SdServerAlarmActionsTest {
         Shadow.<ShadowLooper>extract(Looper.getMainLooper()).idle();
     }
 
+    /**
+     * Pretends that the last alarm dispatch (#387, mSmsEpisodeLastAlarmMillis) happened ms
+     * earlier, instead of waiting for SMS_EPISODE_TIMEOUT_MS (1 min) to pass.
+     */
+    private void ageLastAlarm(long ms) throws Exception {
+        Field f = SdServer.class.getDeclaredField("mSmsEpisodeLastAlarmMillis");
+        f.setAccessible(true);
+        f.setLong(mSdServer, f.getLong(mSdServer) - ms);
+    }
+
     private long diallerBroadcasts() {
         List<Intent> intents = Shadow.<ShadowApplication>extract(mApp).getBroadcastIntents();
         return intents.stream().filter(i -> DIALLER_ALARM.equals(i.getAction())).count();
@@ -244,6 +254,58 @@ public class SdServerAlarmActionsTest {
 
         assertNull(mSdServer.mSmsTimer);
         assertFalse(mSdServer.isSmsCountdownPending());
+    }
+
+    // ------------------------------------------------------------- #387 episode timeout
+
+    /**
+     * After an accept during the countdown the episode stays open while the alarm stands, and
+     * each cycle of the standing alarm refreshes the #387 timeout: no second SMS or call.
+     */
+    @Test
+    public void accept_duringSmsCountdown_alarmStandsForMinutes_noSecondSms() throws Exception {
+        receive(AlarmState.ALARM);
+        SdServer.SmsTimer timer = mSdServer.mSmsTimer;
+        mSdServer.acceptAlarm();             // watch Dismiss during the countdown
+        Shadow.<ShadowCountDownTimer>extract(timer).invokeFinish();      // SMS sent
+        long dialled = diallerBroadcasts();
+
+        for (int i = 0; i < 4; i++) {        // the alarm stands for more than 3 minutes
+            ageLastAlarm(50_000);
+            receive(AlarmState.ALARM);
+        }
+
+        assertSame("SMS countdown was restarted", timer, mSdServer.mSmsTimer);
+        assertEquals("phone call alarm re-sent", dialled, diallerBroadcasts());
+    }
+
+    /**
+     * An accept during the countdown, then no alarm cycle for over a minute (e.g. the data
+     * source sent nothing, or only faults): the timeout ends that episode at the next alarm,
+     * which starts a new one.  The old deferred accept must not end the new episode at its
+     * first OK.
+     */
+    @Test
+    public void accept_duringSmsCountdown_thenTimeout_newEpisodeIsNotEndedByOldAccept() throws Exception {
+        receive(AlarmState.ALARM);
+        SdServer.SmsTimer first = mSdServer.mSmsTimer;
+        mSdServer.acceptAlarm();             // deferred: the countdown is pending
+        Shadow.<ShadowCountDownTimer>extract(first).invokeFinish();      // first SMS sent
+        long dialled = diallerBroadcasts();
+        ageLastAlarm(61_000);
+
+        receive(AlarmState.ALARM);           // a new episode, after the timeout
+        SdServer.SmsTimer second = mSdServer.mSmsTimer;
+        assertNotSame("no fresh SMS countdown after the timeout", first, second);
+        assertTrue("no phone call alarm for the new episode", diallerBroadcasts() > dialled);
+        long dialledNew = diallerBroadcasts();
+        Shadow.<ShadowCountDownTimer>extract(second).invokeFinish();     // second SMS sent
+
+        receive(AlarmState.OK);              // nobody accepted this episode: it stays open
+        receive(AlarmState.ALARM);           // within the minute: same episode
+
+        assertSame("the old accept ended the new episode", second, mSdServer.mSmsTimer);
+        assertEquals(dialledNew, diallerBroadcasts());
     }
 
     // ------------------------------------------------------------- mute

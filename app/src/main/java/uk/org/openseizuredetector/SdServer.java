@@ -267,7 +267,8 @@ public class SdServer extends Service implements SdDataReceiver {
     private long mSmsEpisodeLastAlarmMillis = 0;
     private static final long SMS_EPISODE_TIMEOUT_MS = 1 * 60 * 1000;   // 1 minute of inactivity enables further SMS alarms to be sent.
     // True when an accept arrived while the SMS countdown was pending (see acceptAlarm()): the
-    // episode then ends at the first OK once the countdown is over, not straight away.
+    // episode then ends at the first OK once the countdown is over, not straight away (or
+    // earlier, by the #387 timeout in smsEpisodeAllowsSend()).
     private boolean mSmsEpisodeEndDeferred = false;
     public SmsTimer mSmsTimer = null;  // Timer to wait for specified time before sending an alert to give the user chance to cancel it.
     // True from startSmsTimer() until its posted runnable has created mSmsTimer, so that the
@@ -2248,6 +2249,9 @@ public class SdServer extends Service implements SdDataReceiver {
         if (mSmsEpisodeActive && (now - mSmsEpisodeLastAlarmMillis) > SMS_EPISODE_TIMEOUT_MS) {
             Log.i(TAG, "smsEpisodeAllowsSend() - no alarm for " + SMS_EPISODE_TIMEOUT_MS / 1000 + " sec - ending SMS episode");
             mSmsEpisodeActive = false;
+            // A deferred accept (see acceptAlarm()) belonged to the episode that has just ended;
+            // it must not end the new one at its first OK.
+            mSmsEpisodeEndDeferred = false;
         }
         mSmsEpisodeLastAlarmMillis = now;
         if (!mSmsEpisodeActive) {
