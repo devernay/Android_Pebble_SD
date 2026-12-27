@@ -738,4 +738,5 @@
   <string name="osd_algorithm">OSD 算法</string>
   <string name="advanced_mode_summary">启用高级模式后，可查看更多设置和标签页。</string>
   <string name="advanced_mode">高级模式</string>
+  <string name="muted_until">静音至 %1$s</string>
 </resources>
