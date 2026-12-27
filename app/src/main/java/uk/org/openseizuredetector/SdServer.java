@@ -2653,6 +2653,13 @@ public class SdServer extends Service implements SdDataReceiver {
         public void onFinish() {
             Log.i(TAG, "SmsTimer.onFinish()");
             mTimeLeft = 0;
+            // A mute (Cancel Audible) started during the countdown stops it only at the next
+            // analysis cycle (muteCheck()).  If the countdown ends first, or no more data
+            // arrives, do not send: sendSMSAlarm() sends nothing while muted either.
+            if (mCancelAudible) {
+                Log.i(TAG, "SmsTimer.onFinish() - alarms muted (Cancel Audible) - not sending SMS");
+                return;
+            }
             if (mLocationFinder != null) {
                 mLocationFinder.getLocation(this);
                 Location loc = mLocationFinder.getLastLocation();
